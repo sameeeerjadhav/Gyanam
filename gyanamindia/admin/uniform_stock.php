@@ -181,7 +181,7 @@ foreach ($stationeryStudents as $student) {
 
 
 // Sort sizes in proper order
-$sizeOrder = ['36', '38', '40', '42', '44', '46'];
+$sizeOrder = ['28', '30', '32', '34', '36', '38', '40', '42', '44', '46'];
 uksort($sizeBreakdown, function($a, $b) use ($sizeOrder) {
     $posA = array_search($a, $sizeOrder);
     $posB = array_search($b, $sizeOrder);

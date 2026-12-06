@@ -20,7 +20,7 @@ try {
     if (!isSchemaFlagSet('schema_inventory_seeded_v1')) {
         $check = (int)$pdo->query("SELECT COUNT(*) FROM inventory_items")->fetchColumn();
         if ($check === 0) {
-            $sizes = ['36','38','40','42','44','46'];
+            $sizes = ['28','30','32','34','36','38','40'];
             $ins = $pdo->prepare("INSERT INTO inventory_items (item_name, category, unit, current_stock, min_stock_level, description) VALUES (?,?,?,0,?,?)");
             foreach ($sizes as $sz) {
                 $ins->execute(["T-Shirt - Size $sz", 'T-Shirts', 'pcs', 5, "T-Shirt size $sz for Abacus students"]);

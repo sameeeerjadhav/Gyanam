@@ -103,7 +103,11 @@ if (empty($materialTypes)) {
     $materialTypes[] = $stu['material_type'];
 }
 $materialLangs   = ['English','Marathi'];
-$tshirtSizes     = ['36','38','40','42','44','46'];
+$tshirtSizes     = ['28','30','32','34','36','38','40'];
+$currentTshirt   = trim((string)($stu['uniform_size'] ?? ''));
+if ($currentTshirt !== '' && !in_array($currentTshirt, $tshirtSizes, true)) {
+    $tshirtSizes[] = $currentTshirt;
+}
 
 $courseList = $atcCourses;
 if ($stu['course'] && !in_array($stu['course'], $courseList)) {

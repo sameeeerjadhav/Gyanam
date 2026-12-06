@@ -1678,12 +1678,13 @@ function inqFullName(array $r): string {
                                 <label class="adm-label">T-Shirt Size <span class="required">*</span></label>
                                 <select class="adm-input" id="uniform_size" name="uniform_size">
                                     <option value="">-- Select T-Shirt Size --</option>
+                                    <option value="28">28</option>
+                                    <option value="30">30</option>
+                                    <option value="32">32</option>
+                                    <option value="34">34</option>
                                     <option value="36">36</option>
                                     <option value="38">38</option>
                                     <option value="40">40</option>
-                                    <option value="42">42</option>
-                                    <option value="44">44</option>
-                                    <option value="46">46</option>
                                 </select>
                             </div>
                             <div class="adm-form-group">
@@ -2345,12 +2346,13 @@ textarea.adm-input {
                             <label class="cvt-label">T-Shirt Size <span class="cvt-req">*</span></label>
                             <select class="cvt-select" id="convert_uniform_size" name="uniform_size">
                                 <option value="">— Select Size —</option>
+                                <option value="28">28</option>
+                                <option value="30">30</option>
+                                <option value="32">32</option>
+                                <option value="34">34</option>
                                 <option value="36">36</option>
                                 <option value="38">38</option>
                                 <option value="40">40</option>
-                                <option value="42">42</option>
-                                <option value="44">44</option>
-                                <option value="46">46</option>
                             </select>
                         </div>
                         <div class="cvt-field">

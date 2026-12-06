@@ -476,12 +476,13 @@ function e_ra($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); }
                                 <label>👕 T-Shirt / Uniform Size</label>
                                 <select class="ra-select" id="raUniformSize" disabled>
                                     <option value="">— Select —</option>
+                                    <option value="28">28</option>
+                                    <option value="30">30</option>
+                                    <option value="32">32</option>
+                                    <option value="34">34</option>
                                     <option value="36">36</option>
                                     <option value="38">38</option>
                                     <option value="40">40</option>
-                                    <option value="42">42</option>
-                                    <option value="44">44</option>
-                                    <option value="46">46</option>
                                 </select>
                                 <div class="ra-lock-notice">🔒 Available only for Abacus courses</div>
                             </div>

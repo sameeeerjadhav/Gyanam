@@ -925,12 +925,13 @@ foreach ($counts as $count) {
                     <label for="conv_uniform_size">T-Shirt Size</label>
                     <select id="conv_uniform_size">
                         <option value="">-- Select T-Shirt Size --</option>
+                        <option value="28">28</option>
+                        <option value="30">30</option>
+                        <option value="32">32</option>
+                        <option value="34">34</option>
                         <option value="36">36</option>
                         <option value="38">38</option>
                         <option value="40">40</option>
-                        <option value="42">42</option>
-                        <option value="44">44</option>
-                        <option value="46">46</option>
                     </select>
                 </div>
                 <div class="form-field">
