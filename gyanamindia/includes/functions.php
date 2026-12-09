@@ -2714,6 +2714,88 @@ function courseExamGradeFromScore(int $score): string {
     return 'Fail';
 }
 
+/** Grades shown on the Abacus / Vedic Maths ATC student certificate blank. */
+function abacusVedicCertificateGrades(): array
+{
+    return ['A++', 'A+', 'A', 'B', 'C'];
+}
+
+/** Miss / Master prefix from admission gender. */
+function studentCertificateHonorific(?string $gender): string
+{
+    $g = strtolower(trim((string)$gender));
+    if ($g === 'female') {
+        return 'Miss';
+    }
+    if ($g === 'male') {
+        return 'Master';
+    }
+    return 'Miss/Master';
+}
+
+/** Whether a course is Abacus or Vedic Maths (ATC landscape certificate stream). */
+function isAbacusOrVedicCourse(?string $courseType, ?string $courseName = null): bool
+{
+    $ct = strtolower(trim((string)$courseType));
+    if ($ct === 'abacus' || str_contains($ct, 'vedic')) {
+        return true;
+    }
+    $cn = strtolower(trim((string)$courseName));
+    return str_contains($cn, 'abacus') || str_contains($cn, 'vedic');
+}
+
+/**
+ * Stream label printed on the Abacus / Vedic certificate body
+ * (Abacus / Phonics / Vedic Maths).
+ */
+function abacusVedicStreamLabel(?string $courseType, ?string $courseName = null): string
+{
+    $ct = strtolower(trim((string)$courseType));
+    if (str_contains($ct, 'vedic')) {
+        return 'Vedic Maths';
+    }
+    if (str_contains($ct, 'phonic')) {
+        return 'Phonics';
+    }
+    if ($ct === 'abacus') {
+        return 'Abacus';
+    }
+    $cn = strtolower(trim((string)$courseName));
+    if (str_contains($cn, 'vedic')) {
+        return 'Vedic Maths';
+    }
+    if (str_contains($cn, 'phonic')) {
+        return 'Phonics';
+    }
+    return 'Abacus';
+}
+
+/** Guess a level string from a course name (ATC may edit before print). */
+function guessAbacusVedicLevelFromCourse(?string $courseName): string
+{
+    $name = trim((string)$courseName);
+    if ($name === '') {
+        return '';
+    }
+    if (preg_match('/\blevel\s*([0-9]+|[ivxlcdm]+)\b/i', $name, $m)) {
+        return $m[1];
+    }
+    if (preg_match('/\b(junior|senior|basic|advanced|foundation|beginner|intermediate)\b/i', $name, $m)) {
+        return ucfirst(strtolower($m[1]));
+    }
+    // Strip common stream words; leftover may be the level label.
+    $stripped = trim(preg_replace('/\b(abacus|vedic|maths?|phonics|course|training)\b/i', '', $name) ?? '');
+    $stripped = trim(preg_replace('/\s+/', ' ', $stripped) ?? '');
+    return $stripped;
+}
+
+/** Path to the landscape Abacus / Vedic student certificate blank. */
+function abacusVedicStudentCertificateTemplatePath(): ?string
+{
+    $png = __DIR__ . '/../assets/templates/gyanam_abacus_vedic_student_certificate.png';
+    return is_file($png) ? $png : null;
+}
+
 /** Whether admission row has a usable passport photo on file. */
 function admissionHasPhoto(array $student): bool
 {
