@@ -1,7 +1,8 @@
 <?php
 /**
  * ATC — Abacus / Vedic Maths student certificate PDF
- * Landscape blank: assets/templates/gyanam_abacus_vedic_student_certificate.png
+ * Uses blank: assets/templates/gyanam_abacus_vedic_student_certificate.pdf
+ * Body text matches the official layout in image.png
  *
  * GET/POST:
  *   admission_id (required)
@@ -76,10 +77,10 @@ if (!isAbacusOrVedicCourse($stu['course_type'] ?? null, $stu['course'] ?? null))
     die('This certificate is only for Abacus and Vedic Maths students.');
 }
 
-$template = abacusVedicStudentCertificateTemplatePath();
+$template = abacusVedicStudentCertificateTemplate();
 if (!$template) {
     http_response_code(500);
-    die('Certificate template missing. Upload assets/templates/gyanam_abacus_vedic_student_certificate.png');
+    die('Certificate template missing. Upload assets/templates/gyanam_abacus_vedic_student_certificate.pdf');
 }
 
 $fullName = studentDisplayNameFrom($stu);
@@ -101,102 +102,111 @@ $printDate = date('d/m/Y');
 
 try {
     $pdf = new Fpdi();
-    $W = 297.0;
-    $H = 210.0;
     $pdf->SetAutoPageBreak(false);
     $pdf->SetMargins(0, 0, 0);
-    $pdf->AddPage('L', [$W, $H]);
-    $pdf->Image($template, 0, 0, $W, $H, 'PNG');
 
-    // Cover printed blank lines (body + date/place values) then redraw filled text.
-    $pdf->SetFillColor(255, 255, 255);
-    $pdf->Rect(16, 88, 265, 58, 'F');   // certify / name / level / grade / ATC
-    $pdf->Rect(30, 152, 70, 16, 'F');    // date & place values
+    $W = 862.0;
+    $H = 609.0;
 
-    $left = 22.0;
-    $maxW = $W - 44.0;
-
-    $putLeft = static function (
-        string $text,
-        float $x,
-        float $y,
-        float $size,
-        string $style = '',
-        string $color = '30,30,30'
-    ) use ($pdf): void {
-        [$r, $g, $b] = array_map('intval', explode(',', $color));
-        $pdf->SetTextColor($r, $g, $b);
-        $pdf->SetFont('Times', $style, $size);
-        $pdf->SetXY($x, $y);
-        $pdf->Cell(0, 0, $text, 0, 0, 'L');
-    };
-
-    $putWrapped = static function (
-        string $text,
-        float $x,
-        float $y,
-        float $maxWidth,
-        float $size,
-        string $style = '',
-        string $color = '20,20,20',
-        float $lineH = 7.0
-    ) use ($pdf): float {
-        [$r, $g, $b] = array_map('intval', explode(',', $color));
-        $pdf->SetTextColor($r, $g, $b);
-        $pdf->SetFont('Times', $style, $size);
-        $words = preg_split('/\s+/', trim($text)) ?: [];
-        $lines = [];
-        $line = '';
-        foreach ($words as $word) {
-            $candidate = $line === '' ? $word : $line . ' ' . $word;
-            if ($line !== '' && $pdf->GetStringWidth($candidate) > $maxWidth) {
-                $lines[] = $line;
-                $line = $word;
-            } else {
-                $line = $candidate;
+    if (($template['type'] ?? '') === 'pdf') {
+        try {
+            $pageCount = $pdf->setSourceFile($template['path']);
+            if ($pageCount < 1) {
+                throw new RuntimeException('Blank PDF has no pages.');
             }
+            $tplId = $pdf->importPage(1);
+            $size = $pdf->getTemplateSize($tplId);
+            $W = (float)$size['width'];
+            $H = (float)$size['height'];
+            $pdf->AddPage($W > $H ? 'L' : 'P', [$W, $H]);
+            $pdf->useTemplate($tplId, 0, 0, $W, $H);
+        } catch (Throwable $importErr) {
+            // Free FPDI cannot read some PDF 1.5+ templates — use PNG fallback.
+            $png = __DIR__ . '/../assets/templates/gyanam_abacus_vedic_student_certificate.png';
+            if (!is_file($png)) {
+                throw $importErr;
+            }
+            $W = 297.0;
+            $H = 210.0;
+            $pdf->AddPage('L', [$W, $H]);
+            $pdf->Image($png, 0, 0, $W, $H, 'PNG');
         }
-        if ($line !== '') {
-            $lines[] = $line;
-        }
-        foreach ($lines as $i => $ln) {
-            $pdf->SetXY($x, $y + ($i * $lineH));
-            $pdf->Cell($maxWidth, 0, $ln, 0, 0, 'L');
-        }
-        return $y + (max(1, count($lines)) * $lineH);
+    } else {
+        $W = 297.0;
+        $H = 210.0;
+        $pdf->AddPage('L', [$W, $H]);
+        $pdf->Image($template['path'], 0, 0, $W, $H, 'PNG');
+    }
+
+    // Scale overlay from native blank size (862×609 pt) to whatever page we drew.
+    $sx = $W / 862.0;
+    $sy = $H / 609.0;
+    $X = static function (float $x) use ($sx): float {
+        return $x * $sx;
+    };
+    $Y = static function (float $y) use ($sy): float {
+        return $y * $sy;
+    };
+    $S = static function (float $pt) use ($sx, $sy): float {
+        return $pt * min($sx, $sy);
     };
 
-    $y = 92.0;
-    $putLeft('This is to certify that', $left, $y, 13, '', '40,40,40');
-    $y = 101.0;
-    $nameLine = $honorific . ' ' . $fullName;
-    $y = $putWrapped($nameLine, $left, $y, $maxW, 16, 'BI', '15,23,42', 7.5);
+    $put = static function (
+        string $text,
+        float $x,
+        float $y,
+        float $size,
+        string $style = '',
+        string $color = '35,35,35',
+        string $align = 'L',
+        ?float $width = null
+    ) use ($pdf, $X, $Y, $S, $W): void {
+        [$r, $g, $b] = array_map('intval', explode(',', $color));
+        $pdf->SetTextColor($r, $g, $b);
+        $pdf->SetFont('Times', $style, $S($size));
+        $w = $width !== null ? $width * ($W / 862.0) : ($W - $X($x) - $X(40));
+        $pdf->SetXY($X($x), $Y($y));
+        $pdf->Cell($w, 0, $text, 0, 0, $align);
+    };
 
-    $y += 2.0;
-    $completed = 'has successfully completed ' . $level . ' level of ';
-    $pdf->SetFont('Times', '', 13);
-    $pdf->SetTextColor(40, 40, 40);
-    $pdf->SetXY($left, $y);
-    $pdf->Write(6, $completed);
-    $pdf->SetTextColor(30, 80, 180);
-    $pdf->SetFont('Times', 'B', 13);
-    $pdf->Write(6, $stream);
-    $y += 9.0;
+    /*
+     * Layout matches image.png body on the blank PDF:
+     *   This is to certify that
+     *   Miss/Master {Name}
+     *   has successfully completed {level} level of Abacus / Phonics / Vedic Maths
+     *   training and secured {grade} Grade.
+     *   Gyanam ATC : {ATC}
+     *   Date / Place (bottom left)
+     */
+    $left = 70.0;
 
-    $putLeft(
-        'training and secured ' . $grade . ' Grade.',
-        $left,
-        $y,
-        13,
-        '',
-        '40,40,40'
-    );
-    $y += 9.0;
-    $putLeft('Gyanam ATC : ' . $atcName, $left, $y, 13, 'B', '30,30,30');
+    // Body block — same wording/order as image.png
+    $put('This is to certify that', $left, 245.0, 16, '', '45,45,45');
 
-    // Date / Place (labels remain on blank; values over white patch)
-    $putLeft($printDate, 34.0, 153.5, 11, 'B', '30,30,30');
-    $putLeft($place !== '' ? $place : '—', 36.0, 161.5, 11, 'B', '30,30,30');
+    $nameLine = $honorific . '  ' . $fullName;
+    $put($nameLine, $left, 280.0, 20, 'BI', '20,30,60');
+
+    // "has successfully completed {level} level of {stream}"
+    $pdf->SetFont('Times', '', $S(16));
+    $pdf->SetTextColor(45, 45, 45);
+    $pdf->SetXY($X($left), $Y(320.0));
+    $pdf->Write($S(8), 'has successfully completed ');
+    $pdf->SetFont('Times', 'BU', $S(16));
+    $pdf->SetTextColor(20, 30, 60);
+    $pdf->Write($S(8), $level);
+    $pdf->SetFont('Times', '', $S(16));
+    $pdf->SetTextColor(45, 45, 45);
+    $pdf->Write($S(8), ' level of ');
+    $pdf->SetFont('Times', 'B', $S(16));
+    $pdf->SetTextColor(30, 80, 180); // blue course stream like image.png
+    $pdf->Write($S(8), $stream);
+
+    $put('training and secured ' . $grade . ' Grade.', $left, 355.0, 16, '', '45,45,45');
+    $put('Gyanam ATC : ' . $atcName, $left, 390.0, 16, 'B', '30,30,30');
+
+    // Date & Place (bottom left, above grade key)
+    $put('Date :  ' . $printDate, 70.0, 465.0, 13, 'B', '35,35,35');
+    $put('Place :  ' . ($place !== '' ? $place : '—'), 70.0, 488.0, 13, 'B', '35,35,35');
 
     $safeName = preg_replace('/[^A-Za-z0-9]+/', '_', $fullName) ?: 'Student';
     $filename = 'AbacusVedic_Cert_' . $safeName . '_' . date('Ymd') . '.pdf';

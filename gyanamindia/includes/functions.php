@@ -2789,11 +2789,31 @@ function guessAbacusVedicLevelFromCourse(?string $courseName): string
     return $stripped;
 }
 
-/** Path to the landscape Abacus / Vedic student certificate blank. */
+/**
+ * Landscape Abacus / Vedic student certificate blank.
+ * Prefers PDF (FPDI), falls back to PNG.
+ *
+ * @return array{type:string,path:string}|null
+ */
+function abacusVedicStudentCertificateTemplate(): ?array
+{
+    $base = __DIR__ . '/../assets/templates/';
+    $pdf = $base . 'gyanam_abacus_vedic_student_certificate.pdf';
+    if (is_file($pdf)) {
+        return ['type' => 'pdf', 'path' => $pdf];
+    }
+    $png = $base . 'gyanam_abacus_vedic_student_certificate.png';
+    if (is_file($png)) {
+        return ['type' => 'png', 'path' => $png];
+    }
+    return null;
+}
+
+/** @deprecated Use abacusVedicStudentCertificateTemplate() */
 function abacusVedicStudentCertificateTemplatePath(): ?string
 {
-    $png = __DIR__ . '/../assets/templates/gyanam_abacus_vedic_student_certificate.png';
-    return is_file($png) ? $png : null;
+    $t = abacusVedicStudentCertificateTemplate();
+    return $t['path'] ?? null;
 }
 
 /** Whether admission row has a usable passport photo on file. */
