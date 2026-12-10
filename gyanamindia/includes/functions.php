@@ -2798,13 +2798,14 @@ function guessAbacusVedicLevelFromCourse(?string $courseName): string
 function abacusVedicStudentCertificateTemplate(): ?array
 {
     $base = __DIR__ . '/../assets/templates/';
-    $pdf = $base . 'gyanam_abacus_vedic_student_certificate.pdf';
-    if (is_file($pdf)) {
-        return ['type' => 'pdf', 'path' => $pdf];
-    }
+    // Prefer PNG: blank PDF is often 1.5+ and free FPDI cannot import it on Hostinger.
     $png = $base . 'gyanam_abacus_vedic_student_certificate.png';
     if (is_file($png)) {
         return ['type' => 'png', 'path' => $png];
+    }
+    $pdf = $base . 'gyanam_abacus_vedic_student_certificate.pdf';
+    if (is_file($pdf)) {
+        return ['type' => 'pdf', 'path' => $pdf];
     }
     return null;
 }
@@ -2817,14 +2818,21 @@ function abacusVedicStudentCertificateTemplatePath(): ?string
 }
 
 /**
- * Build the landscape Abacus / Vedic Maths student certificate (official blank + body text).
- * Layout matches image.png: name, level, stream, grade, ATC, date, place.
+ * Build the landscape Abacus / Vedic Maths student certificate.
+ * Uses student_certificate_blank_fields.pdf artwork and fills text exactly
+ * like image.png:
+ *   This is to certify that
+ *   Miss/Master {Name}
+ *   has successfully completed {level} level of Abacus / Phonics / Vedic Maths
+ *   training and secured {grade} Grade.
+ *   Gyanam ATC : {ATC}
+ *   Date / Place
  *
  * @param array{
  *   full_name:string,
  *   honorific?:string,
  *   level:string,
- *   stream:string,
+ *   stream?:string,
  *   grade:string,
  *   atc_name:string,
  *   place?:string,
@@ -2841,15 +2849,20 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
         }
     }
 
-    $template = abacusVedicStudentCertificateTemplate();
-    if (!$template) {
+    $base = __DIR__ . '/../assets/templates/';
+    $pngPath = $base . 'gyanam_abacus_vedic_student_certificate.png';
+    $pdfPath = $base . 'gyanam_abacus_vedic_student_certificate.pdf';
+    // Prefer PNG on shared hosting — free FPDI often cannot import PDF 1.5/1.7 blanks.
+    if (!is_file($pngPath) && !is_file($pdfPath)) {
         throw new RuntimeException('Abacus/Vedic certificate blank missing under assets/templates/.');
     }
 
     $fullName = trim((string)($data['full_name'] ?? ''));
     $honorific = trim((string)($data['honorific'] ?? 'Miss/Master'));
+    if ($honorific === '') {
+        $honorific = 'Miss/Master';
+    }
     $level = trim((string)($data['level'] ?? ''));
-    $stream = trim((string)($data['stream'] ?? 'Abacus'));
     $grade = trim((string)($data['grade'] ?? ''));
     $atcName = trim((string)($data['atc_name'] ?? 'Gyanam ATC'));
     $place = trim((string)($data['place'] ?? ''));
@@ -2858,16 +2871,25 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
         throw new InvalidArgumentException('full_name, level and grade are required for the certificate.');
     }
 
+    // Official blank is 862 × 609 pt (landscape).
+    $nativeW = 862.0;
+    $nativeH = 609.0;
+
     $pdf = new \setasign\Fpdi\Fpdi();
     $pdf->SetAutoPageBreak(false);
     $pdf->SetMargins(0, 0, 0);
 
-    $W = 862.0;
-    $H = 609.0;
+    $W = $nativeW;
+    $H = $nativeH;
+    $usedPng = false;
 
-    if (($template['type'] ?? '') === 'pdf') {
+    if (is_file($pngPath)) {
+        $pdf->AddPage('L', [$W, $H]);
+        $pdf->Image($pngPath, 0, 0, $W, $H, 'PNG');
+        $usedPng = true;
+    } else {
         try {
-            $pageCount = $pdf->setSourceFile($template['path']);
+            $pageCount = $pdf->setSourceFile($pdfPath);
             if ($pageCount < 1) {
                 throw new RuntimeException('Blank PDF has no pages.');
             }
@@ -2877,28 +2899,26 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
             $H = (float)$size['height'];
             $pdf->AddPage($W > $H ? 'L' : 'P', [$W, $H]);
             $pdf->useTemplate($tplId, 0, 0, $W, $H);
-        } catch (Throwable $importErr) {
-            $png = __DIR__ . '/../assets/templates/gyanam_abacus_vedic_student_certificate.png';
-            if (!is_file($png)) {
-                throw $importErr;
-            }
-            $W = 297.0;
-            $H = 210.0;
-            $pdf->AddPage('L', [$W, $H]);
-            $pdf->Image($png, 0, 0, $W, $H, 'PNG');
+        } catch (Throwable $e) {
+            throw new RuntimeException(
+                'Could not load certificate blank. Ensure PNG fallback exists. ' . $e->getMessage(),
+                0,
+                $e
+            );
         }
-    } else {
-        $W = 297.0;
-        $H = 210.0;
-        $pdf->AddPage('L', [$W, $H]);
-        $pdf->Image($template['path'], 0, 0, $W, $H, 'PNG');
     }
 
-    $sx = $W / 862.0;
-    $sy = $H / 609.0;
+    $sx = $W / $nativeW;
+    $sy = $H / $nativeH;
     $X = static function (float $x) use ($sx): float { return $x * $sx; };
     $Y = static function (float $y) use ($sy): float { return $y * $sy; };
     $S = static function (float $pt) use ($sx, $sy): float { return $pt * min($sx, $sy); };
+
+    // Coordinates match image.png proportions on the official blank.
+    $left = 70.0;
+    $black = '45,45,45';
+    $navy = '20,30,60';
+    $blue = '30,80,180'; // Abacus / Phonics / Vedic Maths
 
     $put = static function (
         string $text,
@@ -2906,37 +2926,38 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
         float $y,
         float $size,
         string $style = '',
-        string $color = '35,35,35'
+        string $color = '45,45,45'
     ) use ($pdf, $X, $Y, $S, $W): void {
         [$r, $g, $b] = array_map('intval', explode(',', $color));
         $pdf->SetTextColor($r, $g, $b);
-        $pdf->SetFont('Times', $style, $S($size));
+        $pdf->SetFont('Helvetica', $style, $S($size));
         $pdf->SetXY($X($x), $Y($y));
         $pdf->Cell($W - $X($x) - $X(40), 0, $text, 0, 0, 'L');
     };
 
-    $left = 70.0;
-    $put('This is to certify that', $left, 245.0, 16, '', '45,45,45');
-    $put($honorific . '  ' . $fullName, $left, 280.0, 20, 'BI', '20,30,60');
+    $put('This is to certify that', $left, 305.0, 14, '', $black);
+    $put($honorific . '  ' . $fullName, $left, 338.0, 17, 'BI', $navy);
 
-    $pdf->SetFont('Times', '', $S(16));
+    // has successfully completed {level} level of Abacus / Phonics / Vedic Maths
+    $pdf->SetFont('Helvetica', '', $S(14));
     $pdf->SetTextColor(45, 45, 45);
-    $pdf->SetXY($X($left), $Y(320.0));
-    $pdf->Write($S(8), 'has successfully completed ');
-    $pdf->SetFont('Times', 'BU', $S(16));
+    $pdf->SetXY($X($left), $Y(375.0));
+    $pdf->Write($S(7), 'has successfully completed ');
+    $pdf->SetFont('Helvetica', 'BU', $S(14));
     $pdf->SetTextColor(20, 30, 60);
-    $pdf->Write($S(8), $level);
-    $pdf->SetFont('Times', '', $S(16));
+    $pdf->Write($S(7), $level);
+    $pdf->SetFont('Helvetica', '', $S(14));
     $pdf->SetTextColor(45, 45, 45);
-    $pdf->Write($S(8), ' level of ');
-    $pdf->SetFont('Times', 'B', $S(16));
+    $pdf->Write($S(7), ' level of ');
+    $pdf->SetFont('Helvetica', 'B', $S(14));
     $pdf->SetTextColor(30, 80, 180);
-    $pdf->Write($S(8), $stream);
+    $pdf->Write($S(7), 'Abacus / Phonics / Vedic Maths');
 
-    $put('training and secured ' . $grade . ' Grade.', $left, 355.0, 16, '', '45,45,45');
-    $put('Gyanam ATC : ' . $atcName, $left, 390.0, 16, 'B', '30,30,30');
-    $put('Date :  ' . $printDate, 70.0, 465.0, 13, 'B', '35,35,35');
-    $put('Place :  ' . ($place !== '' ? $place : '—'), 70.0, 488.0, 13, 'B', '35,35,35');
+    $put('training and secured ' . $grade . ' Grade.', $left, 408.0, 14, '', $black);
+    $put('Gyanam ATC : ' . $atcName, $left, 441.0, 14, 'B', '30,30,30');
+
+    $put('Date :  ' . $printDate, $left, 492.0, 12, 'B', '40,40,40');
+    $put('Place :  ' . ($place !== '' ? $place : '—'), $left, 515.0, 12, 'B', '40,40,40');
 
     return $pdf->Output('S');
 }
