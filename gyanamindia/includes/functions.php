@@ -2871,22 +2871,21 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
         throw new InvalidArgumentException('full_name, level and grade are required for the certificate.');
     }
 
-    // Official blank is 862 × 609 pt (landscape).
-    $nativeW = 862.0;
-    $nativeH = 609.0;
+    // Official blank is 862 × 609 points. FPDF/FPDI default unit is mm — convert.
+    $ptToMm = 25.4 / 72.0;
+    $nativeWpt = 862.0;
+    $nativeHpt = 609.0;
+    $W = $nativeWpt * $ptToMm; // ~304.0 mm
+    $H = $nativeHpt * $ptToMm; // ~214.8 mm
 
-    $pdf = new \setasign\Fpdi\Fpdi();
+    // FPDF unit = mm (same as rest of portal). Font sizes stay in points.
+    $pdf = new \setasign\Fpdi\Fpdi('L', 'mm');
     $pdf->SetAutoPageBreak(false);
     $pdf->SetMargins(0, 0, 0);
-
-    $W = $nativeW;
-    $H = $nativeH;
-    $usedPng = false;
 
     if (is_file($pngPath)) {
         $pdf->AddPage('L', [$W, $H]);
         $pdf->Image($pngPath, 0, 0, $W, $H, 'PNG');
-        $usedPng = true;
     } else {
         try {
             $pageCount = $pdf->setSourceFile($pdfPath);
@@ -2908,56 +2907,57 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
         }
     }
 
-    $sx = $W / $nativeW;
-    $sy = $H / $nativeH;
-    $X = static function (float $x) use ($sx): float { return $x * $sx; };
-    $Y = static function (float $y) use ($sy): float { return $y * $sy; };
-    $S = static function (float $pt) use ($sx, $sy): float { return $pt * min($sx, $sy); };
+    // Map blank-PDF point coordinates → mm on this page.
+    $sx = $W / $nativeWpt;
+    $sy = $H / $nativeHpt;
+    $X = static function (float $ptX) use ($sx): float { return $ptX * $sx; };
+    $Y = static function (float $ptY) use ($sy): float { return $ptY * $sy; };
 
-    // Coordinates match image.png proportions on the official blank.
+    // Point positions calibrated to image.png on the 862×609 blank.
     $left = 70.0;
     $black = '45,45,45';
     $navy = '20,30,60';
-    $blue = '30,80,180'; // Abacus / Phonics / Vedic Maths
 
     $put = static function (
         string $text,
-        float $x,
-        float $y,
-        float $size,
+        float $ptX,
+        float $ptY,
+        float $fontPt,
         string $style = '',
         string $color = '45,45,45'
-    ) use ($pdf, $X, $Y, $S, $W): void {
+    ) use ($pdf, $X, $Y, $W): void {
         [$r, $g, $b] = array_map('intval', explode(',', $color));
         $pdf->SetTextColor($r, $g, $b);
-        $pdf->SetFont('Helvetica', $style, $S($size));
-        $pdf->SetXY($X($x), $Y($y));
-        $pdf->Cell($W - $X($x) - $X(40), 0, $text, 0, 0, 'L');
+        $pdf->SetFont('Helvetica', $style, $fontPt);
+        $pdf->SetXY($X($ptX), $Y($ptY));
+        $pdf->Cell(max(40.0, $W - $X($ptX) - $X(40)), 0, $text, 0, 0, 'L');
     };
 
-    $put('This is to certify that', $left, 305.0, 14, '', $black);
-    $put($honorific . '  ' . $fullName, $left, 338.0, 17, 'BI', $navy);
+    $put('This is to certify that', $left, 305.0, 15, '', $black);
+    $put($honorific . '  ' . $fullName, $left, 338.0, 18, 'BI', $navy);
 
     // has successfully completed {level} level of Abacus / Phonics / Vedic Maths
-    $pdf->SetFont('Helvetica', '', $S(14));
+    // If level already contains "level" (e.g. "Level-4"), don't print "level" twice.
+    $levelAlready = (bool)preg_match('/\blevel\b/i', $level);
+    $pdf->SetFont('Helvetica', '', 15);
     $pdf->SetTextColor(45, 45, 45);
     $pdf->SetXY($X($left), $Y(375.0));
-    $pdf->Write($S(7), 'has successfully completed ');
-    $pdf->SetFont('Helvetica', 'BU', $S(14));
+    $pdf->Write(6, 'has successfully completed ');
+    $pdf->SetFont('Helvetica', 'BU', 15);
     $pdf->SetTextColor(20, 30, 60);
-    $pdf->Write($S(7), $level);
-    $pdf->SetFont('Helvetica', '', $S(14));
+    $pdf->Write(6, $level);
+    $pdf->SetFont('Helvetica', '', 15);
     $pdf->SetTextColor(45, 45, 45);
-    $pdf->Write($S(7), ' level of ');
-    $pdf->SetFont('Helvetica', 'B', $S(14));
+    $pdf->Write(6, $levelAlready ? ' of ' : ' level of ');
+    $pdf->SetFont('Helvetica', 'B', 15);
     $pdf->SetTextColor(30, 80, 180);
-    $pdf->Write($S(7), 'Abacus / Phonics / Vedic Maths');
+    $pdf->Write(6, 'Abacus / Phonics / Vedic Maths');
 
-    $put('training and secured ' . $grade . ' Grade.', $left, 408.0, 14, '', $black);
-    $put('Gyanam ATC : ' . $atcName, $left, 441.0, 14, 'B', '30,30,30');
+    $put('training and secured ' . $grade . ' Grade.', $left, 408.0, 15, '', $black);
+    $put('Gyanam ATC : ' . $atcName, $left, 441.0, 15, 'B', '30,30,30');
 
-    $put('Date :  ' . $printDate, $left, 492.0, 12, 'B', '40,40,40');
-    $put('Place :  ' . ($place !== '' ? $place : '—'), $left, 515.0, 12, 'B', '40,40,40');
+    $put('Date :  ' . $printDate, $left, 492.0, 13, 'B', '40,40,40');
+    $put('Place :  ' . ($place !== '' ? $place : '—'), $left, 515.0, 13, 'B', '40,40,40');
 
     return $pdf->Output('S');
 }
