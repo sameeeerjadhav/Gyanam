@@ -2816,6 +2816,131 @@ function abacusVedicStudentCertificateTemplatePath(): ?string
     return $t['path'] ?? null;
 }
 
+/**
+ * Build the landscape Abacus / Vedic Maths student certificate (official blank + body text).
+ * Layout matches image.png: name, level, stream, grade, ATC, date, place.
+ *
+ * @param array{
+ *   full_name:string,
+ *   honorific?:string,
+ *   level:string,
+ *   stream:string,
+ *   grade:string,
+ *   atc_name:string,
+ *   place?:string,
+ *   print_date?:string
+ * } $data
+ * @return string PDF bytes
+ */
+function buildAbacusVedicLandscapeCertificatePdf(array $data): string
+{
+    if (!class_exists(\setasign\Fpdi\Fpdi::class, false)) {
+        $autoload = __DIR__ . '/../assets/fpdi/fpdi_autoload.php';
+        if (is_file($autoload)) {
+            require_once $autoload;
+        }
+    }
+
+    $template = abacusVedicStudentCertificateTemplate();
+    if (!$template) {
+        throw new RuntimeException('Abacus/Vedic certificate blank missing under assets/templates/.');
+    }
+
+    $fullName = trim((string)($data['full_name'] ?? ''));
+    $honorific = trim((string)($data['honorific'] ?? 'Miss/Master'));
+    $level = trim((string)($data['level'] ?? ''));
+    $stream = trim((string)($data['stream'] ?? 'Abacus'));
+    $grade = trim((string)($data['grade'] ?? ''));
+    $atcName = trim((string)($data['atc_name'] ?? 'Gyanam ATC'));
+    $place = trim((string)($data['place'] ?? ''));
+    $printDate = trim((string)($data['print_date'] ?? date('d/m/Y')));
+    if ($fullName === '' || $level === '' || $grade === '') {
+        throw new InvalidArgumentException('full_name, level and grade are required for the certificate.');
+    }
+
+    $pdf = new \setasign\Fpdi\Fpdi();
+    $pdf->SetAutoPageBreak(false);
+    $pdf->SetMargins(0, 0, 0);
+
+    $W = 862.0;
+    $H = 609.0;
+
+    if (($template['type'] ?? '') === 'pdf') {
+        try {
+            $pageCount = $pdf->setSourceFile($template['path']);
+            if ($pageCount < 1) {
+                throw new RuntimeException('Blank PDF has no pages.');
+            }
+            $tplId = $pdf->importPage(1);
+            $size = $pdf->getTemplateSize($tplId);
+            $W = (float)$size['width'];
+            $H = (float)$size['height'];
+            $pdf->AddPage($W > $H ? 'L' : 'P', [$W, $H]);
+            $pdf->useTemplate($tplId, 0, 0, $W, $H);
+        } catch (Throwable $importErr) {
+            $png = __DIR__ . '/../assets/templates/gyanam_abacus_vedic_student_certificate.png';
+            if (!is_file($png)) {
+                throw $importErr;
+            }
+            $W = 297.0;
+            $H = 210.0;
+            $pdf->AddPage('L', [$W, $H]);
+            $pdf->Image($png, 0, 0, $W, $H, 'PNG');
+        }
+    } else {
+        $W = 297.0;
+        $H = 210.0;
+        $pdf->AddPage('L', [$W, $H]);
+        $pdf->Image($template['path'], 0, 0, $W, $H, 'PNG');
+    }
+
+    $sx = $W / 862.0;
+    $sy = $H / 609.0;
+    $X = static function (float $x) use ($sx): float { return $x * $sx; };
+    $Y = static function (float $y) use ($sy): float { return $y * $sy; };
+    $S = static function (float $pt) use ($sx, $sy): float { return $pt * min($sx, $sy); };
+
+    $put = static function (
+        string $text,
+        float $x,
+        float $y,
+        float $size,
+        string $style = '',
+        string $color = '35,35,35'
+    ) use ($pdf, $X, $Y, $S, $W): void {
+        [$r, $g, $b] = array_map('intval', explode(',', $color));
+        $pdf->SetTextColor($r, $g, $b);
+        $pdf->SetFont('Times', $style, $S($size));
+        $pdf->SetXY($X($x), $Y($y));
+        $pdf->Cell($W - $X($x) - $X(40), 0, $text, 0, 0, 'L');
+    };
+
+    $left = 70.0;
+    $put('This is to certify that', $left, 245.0, 16, '', '45,45,45');
+    $put($honorific . '  ' . $fullName, $left, 280.0, 20, 'BI', '20,30,60');
+
+    $pdf->SetFont('Times', '', $S(16));
+    $pdf->SetTextColor(45, 45, 45);
+    $pdf->SetXY($X($left), $Y(320.0));
+    $pdf->Write($S(8), 'has successfully completed ');
+    $pdf->SetFont('Times', 'BU', $S(16));
+    $pdf->SetTextColor(20, 30, 60);
+    $pdf->Write($S(8), $level);
+    $pdf->SetFont('Times', '', $S(16));
+    $pdf->SetTextColor(45, 45, 45);
+    $pdf->Write($S(8), ' level of ');
+    $pdf->SetFont('Times', 'B', $S(16));
+    $pdf->SetTextColor(30, 80, 180);
+    $pdf->Write($S(8), $stream);
+
+    $put('training and secured ' . $grade . ' Grade.', $left, 355.0, 16, '', '45,45,45');
+    $put('Gyanam ATC : ' . $atcName, $left, 390.0, 16, 'B', '30,30,30');
+    $put('Date :  ' . $printDate, 70.0, 465.0, 13, 'B', '35,35,35');
+    $put('Place :  ' . ($place !== '' ? $place : '—'), 70.0, 488.0, 13, 'B', '35,35,35');
+
+    return $pdf->Output('S');
+}
+
 /** Whether admission row has a usable passport photo on file. */
 function admissionHasPhoto(array $student): bool
 {
@@ -4687,46 +4812,37 @@ function gyanamAbacusCourseCertificateDrawFrame($pdf, float $W, float $H): void 
     $pdf->SetXY(0, 73);
     $pdf->Cell($W, 10, 'Certificate', 0, 0, 'C');
 
-    $pdf->SetTextColor(40, 40, 40);
-    $pdf->SetFont('Times', 'I', 13);
-    $pdf->SetXY(0, 96);
-    $pdf->Cell($W, 6, 'This is to certify That', 0, 0, 'C');
+    // Body labels/values are painted once by paintCourseCertificateBodyText()
+    // using courseCertificateOverlayLayout() — do not draw them here or they overlap.
 
-    $pdf->SetXY(0, 136);
-    $pdf->Cell($W, 6, 'Has Successfully completed', 0, 0, 'C');
-
-    $pdf->SetXY(0, 153);
-    $pdf->Cell($W, 6, 'Conducted at', 0, 0, 'C');
-
-    // Photo frame (student photo is overlaid at 148, 118)
+    $L = courseCertificateOverlayLayout();
     $pdf->SetDrawColor(40, 40, 40);
     $pdf->SetLineWidth(0.35);
-    $pdf->Rect(148, 118, 32, 38);
+    $pdf->Rect(
+        (float)$L['photo_x'] - 1.0,
+        (float)$L['photo_y'] - 1.0,
+        (float)$L['photo_w'] + 2.0,
+        (float)$L['photo_h'] + 2.0
+    );
 
     $pdf->SetDrawColor(180, 180, 180);
     $pdf->SetLineWidth(0.3);
-    $pdf->Line(48, 232, 90, 232);
-    $pdf->Line($W - 90, 232, $W - 48, 232);
+    $pdf->Line(48, 248, 90, 248);
+    $pdf->Line($W - 90, 248, $W - 48, 248);
 
     $pdf->SetTextColor($red[0], $red[1], $red[2]);
     $pdf->SetFont('Helvetica', 'B', 8);
-    $pdf->SetXY(48, 234);
+    $pdf->SetXY(48, 250);
     $pdf->Cell(42, 4, 'Authorized Signatory', 0, 0, 'C');
-    $pdf->SetXY($W - 90, 234);
+    $pdf->SetXY($W - 90, 250);
     $pdf->Cell(42, 4, 'Authorized Signatory', 0, 0, 'C');
     $pdf->SetTextColor(40, 40, 40);
     $pdf->SetFont('Helvetica', '', 7);
-    $pdf->SetXY(0, 239);
+    $pdf->SetXY(0, 255);
     $pdf->Cell($W, 4, 'for GYANAM INDIA EDUCATIONAL SERVICES', 0, 0, 'C');
 
-    $pdf->SetFont('Helvetica', 'B', 9);
-    $pdf->SetXY(16, 247);
-    $pdf->Cell(24, 4, 'Certificate No. :', 0, 0, 'L');
-    $pdf->SetXY(16, 255);
-    $pdf->Cell(24, 4, 'Date of issue :', 0, 0, 'L');
-
     $pdf->SetFont('Helvetica', '', 8);
-    $pdf->SetXY(0, 272);
+    $pdf->SetXY(0, 280);
     $pdf->Cell($W, 4, '(Grade : A++: 90 & above, A+ : 80 to 89, A : 66 to 79, B : 55 to 65, C : 40 to 54)', 0, 0, 'C');
 }
 

@@ -165,60 +165,78 @@ if (!$template && $certBrand !== 'abacus') {
 }
 
 try {
-    [$pdfCert, $W, $H] = beginCourseCertificatePdf($template);
-    if (!$template || (($template['type'] ?? '') !== 'pdf' && ($template['type'] ?? '') !== 'png')) {
-        gyanamAbacusCourseCertificateDrawFrame($pdfCert, $W, $H);
-    }
-
-    $put = function (string $text, float $y, float $size, string $style = 'B', string $color = '0,0,0') use ($pdfCert, $W) {
-        [$r, $g, $b] = array_map('intval', explode(',', $color));
-        $pdfCert->SetTextColor($r, $g, $b);
-        $pdfCert->SetFont('Times', $style, $size);
-        $pdfCert->SetXY(0, $y);
-        $pdfCert->Cell($W, 0, $text, 0, 0, 'C');
-    };
-    $putLeft = function (string $text, float $x, float $y, float $size, string $style = 'B', string $color = '0,0,0') use ($pdfCert) {
-        [$r, $g, $b] = array_map('intval', explode(',', $color));
-        $pdfCert->SetTextColor($r, $g, $b);
-        $pdfCert->SetFont('Times', $style, $size);
-        $pdfCert->SetXY($x, $y);
-        $pdfCert->Write(0, $text);
-    };
-
-    $L = courseCertificateOverlayLayout();
-    paintCourseCertificateBodyText($put, $fullName, $courseName, $conductedAt, $durationLine, $gradeLine, $L, $pdfCert, $W);
-    $putLeft('Certificate no: ' . $certNo, $L['cert_x'], $L['cert_y'], (float)$L['footer_size'], (string)$L['footer_style'], (string)$L['footer_color']);
-    $putLeft('Date: ' . $dateOfIssue, $L['cert_x'], $L['date_y'], (float)$L['footer_size'], (string)$L['footer_style'], (string)$L['footer_color']);
-
-    if ($photoPath) {
-        try {
-            $pdfCert->Image($photoPath, $L['photo_x'], $L['photo_y'], $L['photo_w'], $L['photo_h'], '', '', '', true, 72);
-        } catch (Exception $imgE) {
+    // Abacus / Vedic Maths → official landscape blank (same as ATC student certificate).
+    if ($certBrand === 'abacus' && abacusVedicStudentCertificateTemplate()) {
+        $level = guessAbacusVedicLevelFromCourse($courseName);
+        if ($level === '') {
+            $level = '1';
         }
-    }
+        $certBytes = buildAbacusVedicLandscapeCertificatePdf([
+            'full_name' => $fullName,
+            'honorific' => studentCertificateHonorific($student['gender'] ?? null),
+            'level' => $level,
+            'stream' => abacusVedicStreamLabel($courseType, $courseName),
+            'grade' => $grade,
+            'atc_name' => trim((string)($atc['name'] ?? 'Gyanam ATC')),
+            'place' => $atcCity,
+            'print_date' => $dateOfIssue,
+        ]);
+    } else {
+        [$pdfCert, $W, $H] = beginCourseCertificatePdf($template);
+        if (!$template || (($template['type'] ?? '') !== 'pdf' && ($template['type'] ?? '') !== 'png')) {
+            gyanamAbacusCourseCertificateDrawFrame($pdfCert, $W, $H);
+        }
 
-    // Sample QR (does not write issued_certificates) — opens public verify page in SAMPLE mode
-    $sampleVerifyUrl = rtrim(certificatePublicBaseUrl(), '/') . '/verify_certificate.php?' . http_build_query([
-        'sample'   => '1',
-        'cert_no'  => $certNo,
-        'name'     => $fullName,
-        'reg_id'   => $regId,
-        'course'   => $courseName,
-        'atc'      => $conductedAt,
-        'atc_code' => trim((string)($atc['atc_code'] ?? '')),
-        'score'    => $score,
-        'grade'    => $grade,
-        'duration' => $duration,
-        'date'     => $examDate,
-        'brand'    => $certBrand,
-    ]);
-    try {
-        embedCertificateVerifyQr($pdfCert, $sampleVerifyUrl, (float)$L['qr_x'], (float)$L['qr_y'], (float)$L['qr_size']);
-    } catch (Throwable $qrE) {
-        // Non-fatal for sample pack
-    }
+        $put = function (string $text, float $y, float $size, string $style = 'B', string $color = '0,0,0') use ($pdfCert, $W) {
+            [$r, $g, $b] = array_map('intval', explode(',', $color));
+            $pdfCert->SetTextColor($r, $g, $b);
+            $pdfCert->SetFont('Times', $style, $size);
+            $pdfCert->SetXY(0, $y);
+            $pdfCert->Cell($W, 0, $text, 0, 0, 'C');
+        };
+        $putLeft = function (string $text, float $x, float $y, float $size, string $style = 'B', string $color = '0,0,0') use ($pdfCert) {
+            [$r, $g, $b] = array_map('intval', explode(',', $color));
+            $pdfCert->SetTextColor($r, $g, $b);
+            $pdfCert->SetFont('Times', $style, $size);
+            $pdfCert->SetXY($x, $y);
+            $pdfCert->Write(0, $text);
+        };
 
-    $certBytes = $pdfCert->Output('S');
+        $L = courseCertificateOverlayLayout();
+        paintCourseCertificateBodyText($put, $fullName, $courseName, $conductedAt, $durationLine, $gradeLine, $L, $pdfCert, $W);
+        $putLeft('Certificate no: ' . $certNo, $L['cert_x'], $L['cert_y'], (float)$L['footer_size'], (string)$L['footer_style'], (string)$L['footer_color']);
+        $putLeft('Date: ' . $dateOfIssue, $L['cert_x'], $L['date_y'], (float)$L['footer_size'], (string)$L['footer_style'], (string)$L['footer_color']);
+
+        if ($photoPath) {
+            try {
+                $pdfCert->Image($photoPath, $L['photo_x'], $L['photo_y'], $L['photo_w'], $L['photo_h'], '', '', '', true, 72);
+            } catch (Exception $imgE) {
+            }
+        }
+
+        // Sample QR (does not write issued_certificates) — opens public verify page in SAMPLE mode
+        $sampleVerifyUrl = rtrim(certificatePublicBaseUrl(), '/') . '/verify_certificate.php?' . http_build_query([
+            'sample'   => '1',
+            'cert_no'  => $certNo,
+            'name'     => $fullName,
+            'reg_id'   => $regId,
+            'course'   => $courseName,
+            'atc'      => $conductedAt,
+            'atc_code' => trim((string)($atc['atc_code'] ?? '')),
+            'score'    => $score,
+            'grade'    => $grade,
+            'duration' => $duration,
+            'date'     => $examDate,
+            'brand'    => $certBrand,
+        ]);
+        try {
+            embedCertificateVerifyQr($pdfCert, $sampleVerifyUrl, (float)$L['qr_x'], (float)$L['qr_y'], (float)$L['qr_size']);
+        } catch (Throwable $qrE) {
+            // Non-fatal for sample pack
+        }
+
+        $certBytes = $pdfCert->Output('S');
+    }
 
     $marksBytes = outputStatementOfMarksPdf([
         'student_id'      => $regId,
