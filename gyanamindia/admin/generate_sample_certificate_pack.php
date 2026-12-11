@@ -171,6 +171,19 @@ try {
         if ($level === '') {
             $level = '1';
         }
+        $sampleVerifyUrl = rtrim(certificatePublicBaseUrl(), '/') . '/verify_certificate.php?' . http_build_query([
+            'sample'   => '1',
+            'cert_no'  => $certNo,
+            'name'     => $fullName,
+            'reg_id'   => $regId,
+            'course'   => $courseName,
+            'atc'      => trim((string)($atc['name'] ?? 'Gyanam ATC')),
+            'atc_code' => trim((string)($atc['atc_code'] ?? '')),
+            'score'    => $score,
+            'grade'    => $grade,
+            'date'     => $examDate,
+            'brand'    => $certBrand,
+        ]);
         $certBytes = buildAbacusVedicLandscapeCertificatePdf([
             'full_name' => $fullName,
             'honorific' => studentCertificateHonorific($student['gender'] ?? null),
@@ -180,6 +193,7 @@ try {
             'atc_name' => trim((string)($atc['name'] ?? 'Gyanam ATC')),
             'place' => $atcCity,
             'print_date' => $dateOfIssue,
+            'verify_url' => $sampleVerifyUrl,
         ]);
     } else {
         [$pdfCert, $W, $H] = beginCourseCertificatePdf($template);

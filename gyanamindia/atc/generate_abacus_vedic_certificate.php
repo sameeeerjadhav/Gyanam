@@ -92,6 +92,61 @@ if ($place === '') {
 }
 
 try {
+    $regId = trim((string)($stu['registration_id'] ?? ''));
+    if ($regId === '') {
+        $regId = trim((string)($stu['roll_no'] ?? ''));
+    }
+    $courseName = trim((string)($stu['course'] ?? 'Abacus / Vedic Maths'));
+    $courseAbv = strtoupper(preg_replace('/[^A-Za-z0-9]+/', '', substr($courseName, 0, 12)) ?: 'ABACUS');
+    $certNo = 'AV-' . $courseAbv . '-' . ($regId !== '' ? $regId : (string)$admissionId) . '-' . date('Ymd');
+
+    $verifyUrl = '';
+    if (!$preview) {
+        try {
+            $issued = issueCertificateRecord($pdo, [
+                'cert_no' => $certNo,
+                'student_name' => $fullName,
+                'reg_id' => $regId,
+                'course' => $courseName,
+                'atc_name' => $atcName,
+                'atc_code' => trim((string)($stu['atc_code'] ?? '')),
+                'score' => 0,
+                'grade' => $grade,
+                'duration' => '',
+                'issue_date' => date('Y-m-d'),
+                'brand' => 'abacus',
+                'photo_path' => '',
+                'admission_id' => $admissionId,
+                'issued_by_atc_id' => $stuAtcId ?: null,
+                'source' => 'abacus_vedic',
+            ]);
+            $verifyUrl = (string)($issued['verify_url'] ?? '');
+        } catch (Throwable $issueE) {
+            // Still print certificate without a live verify record
+            $verifyUrl = rtrim(certificatePublicBaseUrl(), '/') . '/verify_certificate.php?' . http_build_query([
+                'sample'  => '1',
+                'cert_no' => $certNo,
+                'name'    => $fullName,
+                'reg_id'  => $regId,
+                'course'  => $courseName,
+                'atc'     => $atcName,
+                'grade'   => $grade,
+                'brand'   => 'abacus',
+            ]);
+        }
+    } else {
+        $verifyUrl = rtrim(certificatePublicBaseUrl(), '/') . '/verify_certificate.php?' . http_build_query([
+            'sample'  => '1',
+            'cert_no' => $certNo,
+            'name'    => $fullName,
+            'reg_id'  => $regId,
+            'course'  => $courseName,
+            'atc'     => $atcName,
+            'grade'   => $grade,
+            'brand'   => 'abacus',
+        ]);
+    }
+
     $pdfBytes = buildAbacusVedicLandscapeCertificatePdf([
         'full_name' => $fullName,
         'honorific' => $honorific,
@@ -101,6 +156,7 @@ try {
         'atc_name' => $atcName,
         'place' => $place,
         'print_date' => date('d/m/Y'),
+        'verify_url' => $verifyUrl,
     ]);
 
     $safeName = preg_replace('/[^A-Za-z0-9]+/', '_', $fullName) ?: 'Student';

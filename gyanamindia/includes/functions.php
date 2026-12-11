@@ -2861,7 +2861,8 @@ function normalizeAbacusCertificateLevel(string $level): string
  *   grade:string,
  *   atc_name:string,
  *   place?:string,
- *   print_date?:string
+ *   print_date?:string,
+ *   verify_url?:string
  * } $data
  * @return string PDF bytes
  */
@@ -2902,6 +2903,7 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
     $atcName = trim((string)($data['atc_name'] ?? ''));
     $place = trim((string)($data['place'] ?? ''));
     $printDate = trim((string)($data['print_date'] ?? date('d/m/Y')));
+    $verifyUrl = trim((string)($data['verify_url'] ?? ''));
     if ($fullName === '' || $level === '' || $grade === '') {
         throw new InvalidArgumentException('full_name, level and grade are required for the certificate.');
     }
@@ -2942,22 +2944,22 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
     }
 
     /*
-     * Positions on 862×609 blank (from image.png layout reference).
-     * Clean blank has no form text — write everything; no white-out.
-     * FPDF Cell(h=0): baseline ≈ y + 0.3*fontSize → use glyph-top + pad.
+     * Body shifted up (~22pt); Date/Place stay by Authorized Signatory.
+     * Larger body font. QR top-right above signatures (page unit = pt).
      */
     $left = 92.0;
-    $fs = 12.0;
+    $fs = 15.0;
     $pad = 0.40 * $fs;
+    $up = 22.0;
     $ink = [40, 40, 40];
     $blue = [25, 70, 160];
 
-    $yCertify = 324.0 + $pad;
-    $yName = 358.0 + $pad;
-    $yDone = 393.0 + $pad;
-    $yGrade = 428.0 + $pad;
-    $yAtc = 463.0 + $pad;
-    // Date / Place left of Authorized Signatory (label ~522–535 pt on blank)
+    $yCertify = 324.0 - $up + $pad;
+    $yName = 358.0 - $up + $pad;
+    $yDone = 393.0 - $up + $pad;
+    $yGrade = 428.0 - $up + $pad;
+    $yAtc = 463.0 - $up + $pad;
+    // Date / Place left of Authorized Signatory — not shifted
     $yDate = 508.0 + $pad;
     $yPlace = 532.0 + $pad;
 
@@ -3004,6 +3006,16 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
     }
     $put('Date :  ' . $printDate, $left, $yDate, '', $ink);
     $put('Place :  ' . ($place !== '' ? $place : '—'), $left, $yPlace, '', $ink);
+
+    // Verify QR (same helper as other certificates). Page unit is pt → size in pt (~18mm).
+    if ($verifyUrl !== '') {
+        try {
+            // Top-right above signature block (page unit = pt)
+            embedCertificateVerifyQr($pdf, $verifyUrl, 752.0, 400.0, 55.0);
+        } catch (Throwable $e) {
+            // Non-fatal
+        }
+    }
 
     return $pdf->Output('S');
 }
