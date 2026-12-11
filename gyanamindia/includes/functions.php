@@ -2991,29 +2991,60 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
 
     $put('This is to certify that', $left, $yCertify, '', $ink);
 
+    // Always "Miss/Master" like the official blank (not Miss or Master alone).
+    $labelHonorific = 'Miss/Master';
+
+    $putCentered = static function (
+        string $text,
+        float $ulX,
+        float $ulLen,
+        float $y
+    ) use ($pdf, $fs, $ink): void {
+        $pdf->SetTextColor($ink[0], $ink[1], $ink[2]);
+        $pdf->SetFont('Helvetica', '', $fs);
+        $tw = $pdf->GetStringWidth($text);
+        $x = $ulX + max(0.0, ($ulLen - $tw) / 2.0);
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($tw + 0.5, 0, $text, 0, 0, 'L');
+    };
+
     /*
-     * Underline lengths matched to image.png blank (fixed, not text-width):
-     *   name  ~ long (~68% of body) | level ~ medium | grade ~ medium | ATC none
+     * Underlines like image.png:
+     *   name — long, ends at the "d" of Vedic on the course line
+     *   level / grade — medium fixed blanks; values centered on the line
      */
-    $ulNameLen = 420.0;
     $ulLevelLen = 170.0;
     $ulGradeLen = 170.0;
 
-    // Miss/Master _______________
-    $honW = $put($honorific . '  ', $left, $yName, '', $ink);
-    $nameX = $left + $honW;
-    $put($fullName, $nameX, $yName, '', $ink);
-    $underline($nameX, $nameX + $ulNameLen, $yName);
-
-    // completed ________ level of Abacus / Phonics / Vedic Maths
     $prefix1 = 'has successfully completed ';
     $mid1 = ' level of ';
     $course = 'Abacus / Phonics / Vedic Maths';
-    $w1 = $put($prefix1, $left, $yDone, '', $ink);
-    $lvlX = $left + $w1;
-    $put($level, $lvlX, $yDone, '', $ink);
-    $underline($lvlX, $lvlX + $ulLevelLen, $yDone);
-    $xAfterLvl = $lvlX + $ulLevelLen + 4.0;
+    $courseToVedD = 'Abacus / Phonics / Vedic'; // through the "d" in Vedic
+
+    // Measure widths first (Helvetica same size) so name underline can end at Vedic "d".
+    $pdf->SetFont('Helvetica', '', $fs);
+    $honW = $pdf->GetStringWidth($labelHonorific . '  ');
+    $nameUlX = $left + $honW;
+    $wPrefix1 = $pdf->GetStringWidth($prefix1);
+    $lvlUlX = $left + $wPrefix1;
+    $wMid1 = $pdf->GetStringWidth($mid1);
+    $courseX = $lvlUlX + $ulLevelLen + 4.0 + $wMid1;
+    $pdf->SetFont('Helvetica', 'B', $fs);
+    $vedDEndX = $courseX + $pdf->GetStringWidth($courseToVedD);
+    $pdf->SetFont('Helvetica', '', $fs);
+    $nameUlEnd = $vedDEndX;
+    $ulNameLen = max(120.0, $nameUlEnd - $nameUlX);
+
+    // Miss/Master _______________ (value centered on underline)
+    $put($labelHonorific . '  ', $left, $yName, '', $ink);
+    $underline($nameUlX, $nameUlEnd, $yName);
+    $putCentered($fullName, $nameUlX, $ulNameLen, $yName);
+
+    // completed ________ level of Abacus / Phonics / Vedic Maths
+    $put($prefix1, $left, $yDone, '', $ink);
+    $underline($lvlUlX, $lvlUlX + $ulLevelLen, $yDone);
+    $putCentered($level, $lvlUlX, $ulLevelLen, $yDone);
+    $xAfterLvl = $lvlUlX + $ulLevelLen + 4.0;
     $wMid = $put($mid1, $xAfterLvl, $yDone, '', $ink);
     $put($course, $xAfterLvl + $wMid, $yDone, 'B', $blue);
 
@@ -3022,8 +3053,8 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
     $suffix2 = ' Grade.';
     $w2 = $put($prefix2, $left, $yGrade, '', $ink);
     $grX = $left + $w2;
-    $put($grade, $grX, $yGrade, '', $ink);
     $underline($grX, $grX + $ulGradeLen, $yGrade);
+    $putCentered($grade, $grX, $ulGradeLen, $yGrade);
     $put($suffix2, $grX + $ulGradeLen + 4.0, $yGrade, '', $ink);
 
     // Gyanam ATC :  (no underline on the blank)
