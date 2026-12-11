@@ -2737,7 +2737,7 @@ function studentCertificateHonorific(?string $gender): string
 function isAbacusOrVedicCourse(?string $courseType, ?string $courseName = null): bool
 {
     $ct = strtolower(trim((string)$courseType));
-    if ($ct === 'abacus' || str_contains($ct, 'vedic')) {
+    if (str_contains($ct, 'abacus') || str_contains($ct, 'vedic')) {
         return true;
     }
     $cn = strtolower(trim((string)$courseName));

@@ -33,7 +33,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_marks']))
         $chk = $pdo->prepare("
             SELECT a.id, a.course, c.course_type
             FROM admissions a
-            LEFT JOIN courses c ON c.course_name = a.course AND c.status = 'Active'
+            LEFT JOIN courses c ON c.course_name = a.course
             WHERE a.id = ? AND a.atc_id = ? AND a.status = 'Active'
             LIMIT 1
         ");
@@ -56,7 +56,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_marks']))
         )) {
             $flashErr = 'Could not save. Choose level (1st–8th) and a valid grade (A++–C). Score is optional (0–100).';
         } else {
-            $flashOk = 'Abacus / Vedic result saved. You can print the certificate from Certificates → Abacus / Vedic Certificate.';
+            $flashOk = 'Abacus / Vedic result saved. Print from Certificates → Abacus / Vedic Certificate (or use the Certificate link).';
         }
     }
 }
@@ -67,13 +67,26 @@ try {
         SELECT a.id, a.registration_id, a.roll_no, a.first_name, a.middle_name, a.last_name,
                a.course, a.gender, c.course_type
         FROM admissions a
-        LEFT JOIN courses c ON c.course_name = a.course AND c.status = 'Active'
-        WHERE a.atc_id = ? AND a.status = 'Active'
+        LEFT JOIN courses c ON c.course_name = a.course
+        WHERE a.atc_id = ?
+          AND a.status = 'Active'
+          AND (
+                LOWER(COALESCE(a.course, '')) LIKE '%abacus%'
+             OR LOWER(COALESCE(a.course, '')) LIKE '%vedic%'
+             OR LOWER(COALESCE(c.course_type, '')) LIKE '%abacus%'
+             OR LOWER(COALESCE(c.course_type, '')) LIKE '%vedic%'
+          )
         ORDER BY a.first_name ASC, a.last_name ASC
     ");
     $st->execute([$atcId]);
+    $seen = [];
     foreach ($st->fetchAll(PDO::FETCH_ASSOC) ?: [] as $s) {
+        $id = (int)($s['id'] ?? 0);
+        if ($id <= 0 || isset($seen[$id])) {
+            continue;
+        }
         if (isAbacusOrVedicCourse($s['course_type'] ?? null, $s['course'] ?? null)) {
+            $seen[$id] = true;
             $students[] = $s;
         }
     }
