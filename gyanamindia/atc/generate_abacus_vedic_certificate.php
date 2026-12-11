@@ -8,7 +8,7 @@
  *   admission_id (required)
  *   grade (required) — A++ | A+ | A | B | C
  *   level (required) — e.g. 1, Junior
- *   place (optional) — defaults to ATC city/district
+ *   place (ignored) — always ATC city name on the certificate
  *   preview=1 — inline view instead of download
  */
 require_once __DIR__ . '/../config/db.php';
@@ -25,7 +25,6 @@ $sessionAtcId = (int)($_SESSION['atc_id'] ?? 0);
 $admissionId = (int)($_REQUEST['admission_id'] ?? 0);
 $grade = trim((string)($_REQUEST['grade'] ?? ''));
 $level = trim((string)($_REQUEST['level'] ?? ''));
-$placeIn = trim((string)($_REQUEST['place'] ?? ''));
 $preview = isset($_REQUEST['preview']);
 
 if ($admissionId <= 0) {
@@ -79,17 +78,8 @@ $fullName = studentDisplayNameFrom($stu);
 $honorific = studentCertificateHonorific($stu['gender'] ?? null);
 $stream = abacusVedicStreamLabel($stu['course_type'] ?? null, $stu['course'] ?? null);
 $atcName = trim((string)($stu['atc_name'] ?? 'Gyanam ATC'));
-$place = $placeIn;
-if ($place === '') {
-    $parts = array_filter([
-        trim((string)($stu['atc_city'] ?? '')),
-        trim((string)($stu['atc_district'] ?? '')),
-    ]);
-    $place = implode(', ', array_unique($parts));
-}
-if ($place === '') {
-    $place = trim((string)($stu['atc_state'] ?? ''));
-}
+// Place on the blank is always the ATC city name.
+$place = trim((string)($stu['atc_city'] ?? ''));
 
 try {
     $regId = trim((string)($stu['registration_id'] ?? ''));

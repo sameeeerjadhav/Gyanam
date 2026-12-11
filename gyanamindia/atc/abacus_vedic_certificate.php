@@ -25,14 +25,8 @@ $atcStmt = $pdo->prepare("
 $atcStmt->execute([$atcId]);
 $atc = $atcStmt->fetch(PDO::FETCH_ASSOC) ?: [];
 
-$placeParts = array_filter([
-    trim((string)($atc['city'] ?? '')),
-    trim((string)($atc['district'] ?? '')),
-]);
-$defaultPlace = implode(', ', array_unique($placeParts));
-if ($defaultPlace === '') {
-    $defaultPlace = trim((string)($atc['state'] ?? ''));
-}
+// Certificate place is always the ATC city name (not district/state, not editable).
+$defaultPlace = trim((string)($atc['city'] ?? ''));
 
 $students = [];
 try {
@@ -198,7 +192,7 @@ foreach ($students as $s) {
                     Exams for Abacus / Vedic Maths are taken <strong>physically at your ATC</strong> (not in the online exam portal).
                     Enter results under <a href="abacus_vedic_marks.php" style="color:#047857;font-weight:800">Exams → Abacus / Vedic Marks</a>,
                     then select the student here — level and grade prefill from those results.
-                    You can still adjust before download. Print date is always today; place defaults to your ATC city.
+                    You can still adjust level/grade before download. Print date is always today; place is always your ATC city.
                 </div>
 
                 <?php if (!$templateOk): ?>
@@ -271,8 +265,9 @@ foreach ($students as $s) {
                             </div>
                             <div class="av-field">
                                 <label for="place">Place</label>
-                                <input type="text" name="place" id="place" maxlength="80" value="<?= htmlspecialchars($defaultPlace) ?>">
-                                <div class="av-hint">Defaults to your ATC city. Date of print is always today’s date.</div>
+                                <input type="text" id="place" readonly value="<?= htmlspecialchars($defaultPlace !== '' ? $defaultPlace : '—') ?>">
+                                <input type="hidden" name="place" value="<?= htmlspecialchars($defaultPlace) ?>">
+                                <div class="av-hint">Always your ATC city. Date of print is always today’s date.</div>
                             </div>
 
                             <div class="av-actions full">
@@ -362,7 +357,6 @@ foreach ($students as $s) {
 
     levelInp.addEventListener('change', refreshPreview);
     gradeSel.addEventListener('change', refreshPreview);
-    placeInp.addEventListener('input', refreshPreview);
 
     document.getElementById('btnPreview').addEventListener('click', function () {
         if (!form.reportValidity()) return;
