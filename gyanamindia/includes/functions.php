@@ -2840,13 +2840,16 @@ function normalizeAbacusCertificateLevel(string $level): string
 
 /**
  * Build the landscape Abacus / Vedic Maths student certificate.
+ * Uses the official image.png blank (labels already printed). Only the
+ * fill-in values are overlaid so font / weight / place match the blank.
  *
- * Body (same Helvetica, same size, same colour):
- *   1. Miss/Master {Name}
- *   2. has successfully completed {level} of {courses}
- *   3. training and secured {grade} Grade.
- *   4. Gyanam ATC : {ATC}
- * Date / Place stacked on the left of Authorized Signatory.
+ * Blank wording:
+ *   This is to certify that
+ *   Miss/Master ________
+ *   has successfully completed ____ level of Abacus / Phonics / Vedic Maths
+ *   training and secured ____ Grade.
+ *   Gyanam ATC : ____
+ *   Date / Place  (left of Authorized Signatory)
  *
  * @param array{
  *   full_name:string,
@@ -2886,10 +2889,6 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
     $atcName = trim((string)($data['atc_name'] ?? ''));
     $place = trim((string)($data['place'] ?? ''));
     $printDate = trim((string)($data['print_date'] ?? date('d/m/Y')));
-    $courses = trim((string)($data['stream'] ?? ''));
-    if ($courses === '') {
-        $courses = 'Abacus / Phonics / Vedic Maths';
-    }
     if ($fullName === '' || $level === '' || $grade === '') {
         throw new InvalidArgumentException('full_name, level and grade are required for the certificate.');
     }
@@ -2936,37 +2935,85 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
         return $pt * $sy;
     };
 
-    // Same font for every body line. Positions from image.png body band.
+    /*
+     * Measured from image.png (1600×1131 → 862×609 pt).
+     * Blank already has labels; we wipe each line and redraw so honorific/level/grade
+     * sit on the same baselines with the same Helvetica regular ~12pt weight.
+     */
     $left = 92.0;
-    $fontSize = 13.0;
-    $lineGap = 36.0;
-    $y1 = 340.0; // Miss/Master name
-    $y2 = $y1 + $lineGap;
-    $y3 = $y2 + $lineGap;
-    $y4 = $y3 + $lineGap;
+    $fs = 12.0;
+    $pad = 0.40 * $fs; // FPDF Cell(h=0) baseline offset
+    $ink = [40, 40, 40];
+    $blue = [25, 70, 160];
 
-    // Date / Place: left of Authorized Signatory (signatory label ~522–535 pt).
-    $yDate = 508.0;
-    $yPlace = 532.0;
+    // Glyph tops from blank
+    $yCertify = 323.6 + $pad;
+    $yName = 357.5 + $pad;
+    $yDone = 392.5 + $pad;
+    $yGrade = 427.5 + $pad;
+    $yAtc = 462.0 + $pad;
+    $yDate = 495.4 + $pad;
+    $yPlace = 525.0 + $pad;
 
-    $pdf->SetTextColor(35, 35, 35);
-    $pdf->SetFont('Helvetica', '', $fontSize);
+    $pdf->SetFillColor(255, 255, 255);
+    $wipe = static function (float $x, float $y, float $w, float $h) use ($pdf, $mm, $mmY): void {
+        $pdf->Rect($mm($x), $mmY($y), $mm($w), $mmY($y + $h) - $mmY($y), 'F');
+    };
+    // Replace printed form lines (keep logo, Certificate title, signatures, legend)
+    $wipe(88.0, 318.0, 640.0, 22.0);  // This is to certify that
+    $wipe(88.0, 352.0, 640.0, 24.0);  // Miss/Master ____
+    $wipe(88.0, 387.0, 660.0, 24.0);  // completed ____ level of …
+    $wipe(88.0, 422.0, 520.0, 22.0);  // training and secured ____ Grade.
+    $wipe(88.0, 456.0, 420.0, 22.0);  // ATC band (blank has empty gap)
+    $wipe(88.0, 490.0, 300.0, 32.0);  // Date (cover / /20 fully)
+    $wipe(88.0, 518.0, 300.0, 28.0);  // Place
 
-    $put = static function (string $text, float $ptX, float $ptY) use ($pdf, $mm, $mmY, $fontSize): void {
-        $pdf->SetFont('Helvetica', '', $fontSize);
-        $pdf->SetTextColor(35, 35, 35);
+    $put = static function (
+        string $text,
+        float $ptX,
+        float $ptY,
+        string $style = '',
+        array $rgb = [40, 40, 40]
+    ) use ($pdf, $mm, $mmY, $fs): void {
+        $pdf->SetTextColor($rgb[0], $rgb[1], $rgb[2]);
+        $pdf->SetFont('Helvetica', $style, $fs);
         $pdf->SetXY($mm($ptX), $mmY($ptY));
-        $pdf->Cell($pdf->GetStringWidth($text) + 1.0, 0, $text, 0, 0, 'L');
+        $pdf->Cell($pdf->GetStringWidth($text) + 0.8, 0, $text, 0, 0, 'L');
     };
 
-    $put($honorific . '  ' . $fullName, $left, $y1);
-    $put('has successfully completed ' . $level . ' of ' . $courses, $left, $y2);
-    $put('training and secured ' . $grade . ' Grade.', $left, $y3);
+    $putInline = static function (array $parts, float $ptX, float $ptY) use ($pdf, $mm, $mmY, $fs): void {
+        $x = $mm($ptX);
+        $y = $mmY($ptY);
+        foreach ($parts as $part) {
+            [$text, $style, $rgb] = $part;
+            $pdf->SetTextColor($rgb[0], $rgb[1], $rgb[2]);
+            $pdf->SetFont('Helvetica', $style, $fs);
+            $pdf->SetXY($x, $y);
+            $w = $pdf->GetStringWidth($text);
+            $pdf->Cell($w + 0.15, 0, $text, 0, 0, 'L');
+            $x += $w;
+        }
+    };
+
+    // Match blank: regular weight throughout; only course names bold + blue.
+    $put('This is to certify that', $left, $yCertify, '', $ink);
+    $put($honorific . '  ' . $fullName, $left, $yName, '', $ink);
+    $putInline([
+        ['has successfully completed ', '', $ink],
+        [$level, '', $ink],
+        [' level of ', '', $ink],
+        ['Abacus / Phonics / Vedic Maths', 'B', $blue],
+    ], $left, $yDone);
+    $putInline([
+        ['training and secured ', '', $ink],
+        [$grade, '', $ink],
+        [' Grade.', '', $ink],
+    ], $left, $yGrade);
     if ($atcName !== '') {
-        $put('Gyanam ATC :  ' . $atcName, $left, $y4);
+        $put('Gyanam ATC :  ' . $atcName, $left, $yAtc, '', $ink);
     }
-    $put('Date :  ' . $printDate, $left, $yDate);
-    $put('Place :  ' . ($place !== '' ? $place : '—'), $left, $yPlace);
+    $put('Date :  ' . $printDate, $left, $yDate, '', $ink);
+    $put('Place :  ' . ($place !== '' ? $place : '—'), $left, $yPlace, '', $ink);
 
     return $pdf->Output('S');
 }
