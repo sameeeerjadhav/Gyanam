@@ -227,8 +227,15 @@ foreach ($students as $s) {
 
                             <div class="av-field">
                                 <label for="level">Level <span class="req">*</span></label>
-                                <input type="text" name="level" id="level" required maxlength="40" placeholder="e.g. 1, Junior, Senior">
-                                <div class="av-hint">Printed as: completed <em>level</em> of Abacus / Vedic Maths</div>
+                                <select name="level" id="level" required>
+                                    <option value="">— Select level —</option>
+                                    <?php for ($i = 1; $i <= 8; $i++):
+                                        $ord = abacusCertificateLevelOrdinal($i);
+                                    ?>
+                                        <option value="<?= htmlspecialchars($ord) ?>"><?= htmlspecialchars($ord) ?></option>
+                                    <?php endfor; ?>
+                                </select>
+                                <div class="av-hint">Printed as: completed <em>1st…8th</em> level of Abacus <em>or</em> Vedic Maths</div>
                             </div>
                             <div class="av-field">
                                 <label for="grade">Grade <span class="req">*</span></label>
@@ -290,6 +297,15 @@ foreach ($students as $s) {
     const streamDisp = document.getElementById('stream_display');
     const preview = document.getElementById('avPreview');
 
+    function toOrdinalLevel(raw) {
+        const s = String(raw || '').trim();
+        const m = s.match(/^([1-8])(?:st|nd|rd|th)?$/i) || s.match(/level\s*([1-8])/i);
+        if (!m) return '';
+        const n = parseInt(m[1], 10);
+        const suf = {1:'st',2:'nd',3:'rd'}[n] || 'th';
+        return n + suf;
+    }
+
     function selectedOption() {
         return studentSel.options[studentSel.selectedIndex] || null;
     }
@@ -297,7 +313,8 @@ foreach ($students as $s) {
     function refreshPreview() {
         const opt = selectedOption();
         const hasStudent = opt && opt.value;
-        const honorific = hasStudent ? (opt.dataset.honorific || 'Miss/Master') : 'Miss/Master';
+        let honorific = hasStudent ? (opt.dataset.honorific || 'Miss/Master') : 'Miss/Master';
+        if (honorific !== 'Miss' && honorific !== 'Master') honorific = 'Miss/Master';
         const name = hasStudent ? (opt.dataset.name || '') : '';
         document.getElementById('pvName').textContent = hasStudent ? (honorific + ' ' + name) : '—';
         document.getElementById('pvLevel').textContent = levelInp.value.trim() || '—';
@@ -318,15 +335,12 @@ foreach ($students as $s) {
         }
         courseDisp.value = opt.dataset.course || '';
         streamDisp.value = opt.dataset.stream || '';
-        if (!levelInp.value.trim()) {
-            levelInp.value = opt.dataset.level || '';
-        } else if (opt.dataset.level) {
-            levelInp.value = opt.dataset.level;
-        }
+        const guessed = toOrdinalLevel(opt.dataset.level || '');
+        levelInp.value = guessed && Array.from(levelInp.options).some(o => o.value === guessed) ? guessed : '';
         refreshPreview();
     });
 
-    levelInp.addEventListener('input', refreshPreview);
+    levelInp.addEventListener('change', refreshPreview);
     gradeSel.addEventListener('change', refreshPreview);
     placeInp.addEventListener('input', refreshPreview);
 

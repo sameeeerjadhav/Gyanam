@@ -2777,8 +2777,12 @@ function guessAbacusVedicLevelFromCourse(?string $courseName): string
     if ($name === '') {
         return '';
     }
-    if (preg_match('/\blevel\s*([0-9]+|[ivxlcdm]+)\b/i', $name, $m)) {
-        return $m[1];
+    if (preg_match('/\blevel\s*([0-9]+)(?:st|nd|rd|th)?\b/i', $name, $m)) {
+        $n = (int)$m[1];
+        return ($n >= 1 && $n <= 8) ? abacusCertificateLevelOrdinal($n) : (string)$n;
+    }
+    if (preg_match('/\b([1-8])(?:st|nd|rd|th)\b/i', $name, $m)) {
+        return abacusCertificateLevelOrdinal((int)$m[1]);
     }
     if (preg_match('/\b(junior|senior|basic|advanced|foundation|beginner|intermediate)\b/i', $name, $m)) {
         return ucfirst(strtolower($m[1]));
@@ -2821,9 +2825,26 @@ function abacusVedicStudentCertificateTemplatePath(): ?string
 }
 
 /**
+ * Ordinal for Abacus/Vedic levels 1–8 (1st … 8th).
+ */
+function abacusCertificateLevelOrdinal(int $n): string
+{
+    if ($n < 1) {
+        return (string)$n;
+    }
+    $suffixes = [1 => 'st', 2 => 'nd', 3 => 'rd'];
+    // 11–13 are always "th"
+    $mod100 = $n % 100;
+    if ($mod100 >= 11 && $mod100 <= 13) {
+        return $n . 'th';
+    }
+    $mod10 = $n % 10;
+    return $n . ($suffixes[$mod10] ?? 'th');
+}
+
+/**
  * Normalize level text for the Abacus blank:
- * image.png reads "completed ______ level of Abacus / …"
- * so we only put the level token (e.g. "1", "1st"), never "Level-1 level".
+ * numeric 1–8 → 1st…8th; already-ordinal values kept; other labels unchanged.
  */
 function normalizeAbacusCertificateLevel(string $level): string
 {
@@ -2832,10 +2853,15 @@ function normalizeAbacusCertificateLevel(string $level): string
         return '';
     }
     if (preg_match('/level[-\s]*([0-9]+)(?:st|nd|rd|th)?/i', $level, $m)) {
-        return $m[1];
+        $n = (int)$m[1];
+        return ($n >= 1 && $n <= 8) ? abacusCertificateLevelOrdinal($n) : (string)$n;
     }
-    if (preg_match('/^([0-9]+)(?:st|nd|rd|th)?$/i', $level, $m)) {
-        return $m[1];
+    if (preg_match('/^([0-9]+)(st|nd|rd|th)?$/i', $level, $m)) {
+        $n = (int)$m[1];
+        if ($n >= 1 && $n <= 8) {
+            return abacusCertificateLevelOrdinal($n);
+        }
+        return isset($m[2]) && $m[2] !== '' ? $n . strtolower($m[2]) : (string)$n;
     }
     $stripped = trim(preg_replace('/\s*levels?\s*/i', ' ', $level));
     return $stripped !== '' ? $stripped : $level;
@@ -2898,12 +2924,33 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
     if ($honorific === '') {
         $honorific = 'Miss/Master';
     }
+    // Prefer Miss or Master only (not the combined blank label).
+    if (!preg_match('/^(Miss|Master)$/i', $honorific)) {
+        $honorific = 'Miss/Master';
+    } else {
+        $honorific = ucfirst(strtolower($honorific));
+    }
     $level = normalizeAbacusCertificateLevel((string)($data['level'] ?? ''));
     $grade = trim((string)($data['grade'] ?? ''));
     $atcName = trim((string)($data['atc_name'] ?? ''));
     $place = trim((string)($data['place'] ?? ''));
     $printDate = trim((string)($data['print_date'] ?? date('d/m/Y')));
     $verifyUrl = trim((string)($data['verify_url'] ?? ''));
+    // Single stream only: Abacus or Vedic Maths (never the full slash list).
+    $course = trim((string)($data['stream'] ?? ''));
+    if ($course === '' || str_contains($course, '/')) {
+        $course = abacusVedicStreamLabel(null, $course !== '' ? $course : null);
+    }
+    if (!preg_match('/^(Abacus|Vedic Maths|Phonics)$/i', $course)) {
+        $cn = strtolower($course);
+        if (str_contains($cn, 'vedic')) {
+            $course = 'Vedic Maths';
+        } elseif (str_contains($cn, 'phonic')) {
+            $course = 'Phonics';
+        } else {
+            $course = 'Abacus';
+        }
+    }
     if ($fullName === '' || $level === '' || $grade === '') {
         throw new InvalidArgumentException('full_name, level and grade are required for the certificate.');
     }
@@ -2991,9 +3038,6 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
 
     $put('This is to certify that', $left, $yCertify, '', $ink);
 
-    // Always "Miss/Master" like the official blank (not Miss or Master alone).
-    $labelHonorific = 'Miss/Master';
-
     $putCentered = static function (
         string $text,
         float $ulX,
@@ -3009,38 +3053,34 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
     };
 
     /*
-     * Underlines like image.png:
-     *   name — long, ends at the "d" of Vedic on the course line
-     *   level / grade — medium fixed blanks; values centered on the line
+     * Underlines: name ends at end of course label (Abacus / Vedic Maths);
+     * level / grade — medium blanks; values centered.
      */
     $ulLevelLen = 170.0;
     $ulGradeLen = 170.0;
 
     $prefix1 = 'has successfully completed ';
     $mid1 = ' level of ';
-    $course = 'Abacus / Phonics / Vedic Maths';
-    $courseToVedD = 'Abacus / Phonics / Vedic'; // through the "d" in Vedic
 
-    // Measure widths first (Helvetica same size) so name underline can end at Vedic "d".
     $pdf->SetFont('Helvetica', '', $fs);
-    $honW = $pdf->GetStringWidth($labelHonorific . '  ');
+    $honW = $pdf->GetStringWidth($honorific . '  ');
     $nameUlX = $left + $honW;
     $wPrefix1 = $pdf->GetStringWidth($prefix1);
     $lvlUlX = $left + $wPrefix1;
     $wMid1 = $pdf->GetStringWidth($mid1);
     $courseX = $lvlUlX + $ulLevelLen + 4.0 + $wMid1;
     $pdf->SetFont('Helvetica', 'B', $fs);
-    $vedDEndX = $courseX + $pdf->GetStringWidth($courseToVedD);
+    $courseEndX = $courseX + $pdf->GetStringWidth($course);
     $pdf->SetFont('Helvetica', '', $fs);
-    $nameUlEnd = $vedDEndX;
+    $nameUlEnd = $courseEndX;
     $ulNameLen = max(120.0, $nameUlEnd - $nameUlX);
 
-    // Miss/Master _______________ (value centered on underline)
-    $put($labelHonorific . '  ', $left, $yName, '', $ink);
+    // Miss or Master _______________ (value centered on underline)
+    $put($honorific . '  ', $left, $yName, '', $ink);
     $underline($nameUlX, $nameUlEnd, $yName);
     $putCentered($fullName, $nameUlX, $ulNameLen, $yName);
 
-    // completed ________ level of Abacus / Phonics / Vedic Maths
+    // completed ________ level of Abacus|Vedic Maths
     $put($prefix1, $left, $yDone, '', $ink);
     $underline($lvlUlX, $lvlUlX + $ulLevelLen, $yDone);
     $putCentered($level, $lvlUlX, $ulLevelLen, $yDone);
