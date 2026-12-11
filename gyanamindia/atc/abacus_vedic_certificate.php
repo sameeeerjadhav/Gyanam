@@ -1,7 +1,8 @@
 <?php
 /**
  * ATC — Generate Abacus / Vedic Maths student certificates
- * ATC selects student, enters level + grade, prints landscape certificate.
+ * Prefills level/grade from Abacus / Vedic Marks (physical centre exam).
+ * ATC can still adjust before printing the landscape certificate.
  */
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
@@ -61,6 +62,10 @@ try {
 
 $grades = abacusVedicCertificateGrades();
 $templateOk = abacusVedicStudentCertificateTemplatePath() !== null;
+$preselectId = (int)($_GET['admission_id'] ?? 0);
+
+ensureAdmissionAbacusMarksSchema($pdo);
+$savedMarksMap = getAdmissionAbacusMarksMap($pdo, array_column($students, 'id'));
 
 $studentOptions = [];
 foreach ($students as $s) {
@@ -69,13 +74,22 @@ foreach ($students as $s) {
     if ($reg === '') {
         $reg = trim((string)($s['roll_no'] ?? ''));
     }
+    $sid = (int)$s['id'];
+    $saved = $savedMarksMap[$sid] ?? null;
+    $levelGuess = guessAbacusVedicLevelFromCourse($s['course'] ?? '');
+    if ($levelGuess !== '') {
+        $levelGuess = normalizeAbacusCertificateLevel($levelGuess);
+    }
     $studentOptions[] = [
-        'id' => (int)$s['id'],
+        'id' => $sid,
         'name' => $name,
         'course' => (string)($s['course'] ?? ''),
         'course_type' => (string)($s['course_type'] ?? ''),
         'stream' => abacusVedicStreamLabel($s['course_type'] ?? null, $s['course'] ?? null),
-        'level_guess' => guessAbacusVedicLevelFromCourse($s['course'] ?? ''),
+        'level_guess' => $saved['level'] ?? $levelGuess,
+        'saved_grade' => $saved['grade'] ?? '',
+        'saved_score' => $saved['score'] ?? null,
+        'has_saved_marks' => $saved !== null,
         'reg_id' => $reg,
         'roll_no' => (string)($s['roll_no'] ?? ''),
         'gender' => (string)($s['gender'] ?? ''),
@@ -181,9 +195,10 @@ foreach ($students as $s) {
         <div class="page-content">
             <div class="av-wrap">
                 <div class="av-note">
-                    Select an Abacus or Vedic Maths student, enter the <strong>level</strong> and <strong>grade</strong>,
-                    then preview or download the certificate. Print date is always today.
-                    Place defaults to your ATC city.
+                    Exams for Abacus / Vedic Maths are taken <strong>physically at your ATC</strong> (not in the online exam portal).
+                    Enter results under <a href="abacus_vedic_marks.php" style="color:#047857;font-weight:800">Exams → Abacus / Vedic Marks</a>,
+                    then select the student here — level and grade prefill from those results.
+                    You can still adjust before download. Print date is always today; place defaults to your ATC city.
                 </div>
 
                 <?php if (!$templateOk): ?>
@@ -207,10 +222,12 @@ foreach ($students as $s) {
                                             data-course="<?= htmlspecialchars($opt['course']) ?>"
                                             data-stream="<?= htmlspecialchars($opt['stream']) ?>"
                                             data-level="<?= htmlspecialchars($opt['level_guess']) ?>"
+                                            data-grade="<?= htmlspecialchars($opt['saved_grade']) ?>"
                                             data-reg="<?= htmlspecialchars($opt['reg_id']) ?>"
                                             data-honorific="<?= htmlspecialchars($opt['honorific']) ?>"
+                                            <?= ($preselectId > 0 && $preselectId === (int)$opt['id']) ? 'selected' : '' ?>
                                         >
-                                            <?= htmlspecialchars($opt['name'] . ' · ' . $opt['course'] . ($opt['reg_id'] !== '' ? ' · ' . $opt['reg_id'] : '')) ?>
+                                            <?= htmlspecialchars($opt['name'] . ' · ' . $opt['course'] . ($opt['reg_id'] !== '' ? ' · ' . $opt['reg_id'] : '') . (!empty($opt['has_saved_marks']) ? ' · marks saved' : '')) ?>
                                         </option>
                                     <?php endforeach; ?>
                                 </select>
@@ -330,6 +347,7 @@ foreach ($students as $s) {
             courseDisp.value = '';
             streamDisp.value = '';
             levelInp.value = '';
+            gradeSel.value = '';
             refreshPreview();
             return;
         }
@@ -337,6 +355,8 @@ foreach ($students as $s) {
         streamDisp.value = opt.dataset.stream || '';
         const guessed = toOrdinalLevel(opt.dataset.level || '');
         levelInp.value = guessed && Array.from(levelInp.options).some(o => o.value === guessed) ? guessed : '';
+        const savedGrade = opt.dataset.grade || '';
+        gradeSel.value = savedGrade && Array.from(gradeSel.options).some(o => o.value === savedGrade) ? savedGrade : '';
         refreshPreview();
     });
 
@@ -353,7 +373,11 @@ foreach ($students as $s) {
         window.open(url.toString(), '_blank', 'noopener');
     });
 
-    refreshPreview();
+    if (studentSel.value) {
+        studentSel.dispatchEvent(new Event('change'));
+    } else {
+        refreshPreview();
+    }
 })();
 </script>
 </body>

@@ -4515,6 +4515,214 @@ function upsertAdmissionTypingMarks(
 }
 
 /**
+ * Physical Abacus / Vedic Maths centre exam results (not from the online exam portal).
+ * ATC enters level + grade (+ optional score) after the exam at the centre.
+ */
+function ensureAdmissionAbacusMarksSchema(PDO $pdo): void
+{
+    if (isSchemaFlagSet('schema_admission_abacus_marks_v1')) {
+        return;
+    }
+    try {
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS admission_abacus_marks (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                admission_id INT NOT NULL,
+                atc_id INT NULL,
+                level VARCHAR(16) NOT NULL,
+                grade VARCHAR(8) NOT NULL,
+                score TINYINT UNSIGNED NULL,
+                exam_date DATE NULL,
+                updated_by_user_id INT NULL,
+                updated_by_role VARCHAR(40) NULL,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uniq_admission (admission_id),
+                KEY idx_atc (atc_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        ");
+        markSchemaFlag('schema_admission_abacus_marks_v1');
+    } catch (Exception $e) {
+    }
+}
+
+/**
+ * @return array{level:string,grade:string,score:?int}|null
+ */
+function normalizeAbacusVedicMarks(string $level, string $grade, $score = null): ?array
+{
+    $level = normalizeAbacusCertificateLevel($level);
+    if ($level === '' || !preg_match('/^([1-8])(st|nd|rd|th)$/i', $level, $lm)) {
+        return null;
+    }
+    $level = abacusCertificateLevelOrdinal((int)$lm[1]);
+    $grade = trim($grade);
+    $allowed = abacusVedicCertificateGrades();
+    $scoreInt = null;
+    if ($score !== null && $score !== '') {
+        if (!is_numeric($score)) {
+            return null;
+        }
+        $scoreInt = (int)$score;
+        if ($scoreInt < 0 || $scoreInt > 100) {
+            return null;
+        }
+    }
+    if ($grade === '' && $scoreInt !== null) {
+        $grade = courseExamGradeFromScore($scoreInt);
+    }
+    if (!in_array($grade, $allowed, true)) {
+        return null;
+    }
+    return [
+        'level' => $level,
+        'grade' => $grade,
+        'score' => $scoreInt,
+    ];
+}
+
+/**
+ * @return array{admission_id:int,atc_id:?int,level:string,grade:string,score:?int,exam_date:?string,updated_at:?string}|null
+ */
+function getAdmissionAbacusMarks(PDO $pdo, int $admissionId): ?array
+{
+    if ($admissionId <= 0) {
+        return null;
+    }
+    ensureAdmissionAbacusMarksSchema($pdo);
+    try {
+        $st = $pdo->prepare('
+            SELECT admission_id, atc_id, level, grade, score, exam_date, updated_at
+            FROM admission_abacus_marks
+            WHERE admission_id = ?
+            LIMIT 1
+        ');
+        $st->execute([$admissionId]);
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            return null;
+        }
+        $norm = normalizeAbacusVedicMarks(
+            (string)($row['level'] ?? ''),
+            (string)($row['grade'] ?? ''),
+            $row['score'] ?? null
+        );
+        if ($norm === null) {
+            return null;
+        }
+        return [
+            'admission_id' => (int)$row['admission_id'],
+            'atc_id' => isset($row['atc_id']) ? (int)$row['atc_id'] : null,
+            'level' => $norm['level'],
+            'grade' => $norm['grade'],
+            'score' => $norm['score'],
+            'exam_date' => $row['exam_date'] ?? null,
+            'updated_at' => $row['updated_at'] ?? null,
+        ];
+    } catch (Exception $e) {
+        return null;
+    }
+}
+
+/**
+ * @param list<int> $admissionIds
+ * @return array<int,array{level:string,grade:string,score:?int,exam_date:?string}>
+ */
+function getAdmissionAbacusMarksMap(PDO $pdo, array $admissionIds): array
+{
+    $ids = array_values(array_unique(array_filter(array_map('intval', $admissionIds))));
+    if ($ids === []) {
+        return [];
+    }
+    ensureAdmissionAbacusMarksSchema($pdo);
+    $map = [];
+    try {
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $st = $pdo->prepare("
+            SELECT admission_id, level, grade, score, exam_date
+            FROM admission_abacus_marks
+            WHERE admission_id IN ($placeholders)
+        ");
+        $st->execute($ids);
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $norm = normalizeAbacusVedicMarks(
+                (string)($row['level'] ?? ''),
+                (string)($row['grade'] ?? ''),
+                $row['score'] ?? null
+            );
+            if ($norm === null) {
+                continue;
+            }
+            $map[(int)$row['admission_id']] = [
+                'level' => $norm['level'],
+                'grade' => $norm['grade'],
+                'score' => $norm['score'],
+                'exam_date' => $row['exam_date'] ?? null,
+            ];
+        }
+    } catch (Exception $e) {
+    }
+    return $map;
+}
+
+function upsertAdmissionAbacusMarks(
+    PDO $pdo,
+    int $admissionId,
+    string $level,
+    string $grade,
+    $score = null,
+    ?int $atcId = null,
+    ?int $updatedByUserId = null,
+    ?string $updatedByRole = null,
+    ?string $examDate = null
+): bool {
+    if ($admissionId <= 0) {
+        return false;
+    }
+    $norm = normalizeAbacusVedicMarks($level, $grade, $score);
+    if ($norm === null) {
+        return false;
+    }
+    $examDateSql = null;
+    if ($examDate !== null && trim($examDate) !== '') {
+        $ts = strtotime(trim($examDate));
+        if ($ts !== false) {
+            $examDateSql = date('Y-m-d', $ts);
+        }
+    }
+    ensureAdmissionAbacusMarksSchema($pdo);
+    try {
+        $st = $pdo->prepare("
+            INSERT INTO admission_abacus_marks
+                (admission_id, atc_id, level, grade, score, exam_date, updated_by_user_id, updated_by_role)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                atc_id = VALUES(atc_id),
+                level = VALUES(level),
+                grade = VALUES(grade),
+                score = VALUES(score),
+                exam_date = VALUES(exam_date),
+                updated_by_user_id = VALUES(updated_by_user_id),
+                updated_by_role = VALUES(updated_by_role),
+                updated_at = CURRENT_TIMESTAMP
+        ");
+        $st->execute([
+            $admissionId,
+            $atcId,
+            $norm['level'],
+            $norm['grade'],
+            $norm['score'],
+            $examDateSql,
+            $updatedByUserId,
+            $updatedByRole !== null ? substr($updatedByRole, 0, 40) : null,
+        ]);
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+/**
  * Spread an overall score (0–100) across component maxes so the parts sum to $totalScore.
  *
  * @param list<int> $maxes

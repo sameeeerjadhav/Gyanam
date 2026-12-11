@@ -100,6 +100,13 @@ try {
     $courseAbv = strtoupper(preg_replace('/[^A-Za-z0-9]+/', '', substr($courseName, 0, 12)) ?: 'ABACUS');
     $certNo = 'AV-' . $courseAbv . '-' . ($regId !== '' ? $regId : (string)$admissionId) . '-' . date('Ymd');
 
+    // Prefer score saved by ATC from the physical centre exam (Abacus / Vedic Marks).
+    $savedMarks = getAdmissionAbacusMarks($pdo, $admissionId);
+    $recordScore = 0;
+    if ($savedMarks && isset($savedMarks['score']) && $savedMarks['score'] !== null) {
+        $recordScore = (int)$savedMarks['score'];
+    }
+
     $verifyUrl = '';
     if (!$preview) {
         try {
@@ -110,7 +117,7 @@ try {
                 'course' => $courseName,
                 'atc_name' => $atcName,
                 'atc_code' => trim((string)($stu['atc_code'] ?? '')),
-                'score' => 0,
+                'score' => $recordScore,
                 'grade' => $grade,
                 'duration' => '',
                 'issue_date' => date('Y-m-d'),

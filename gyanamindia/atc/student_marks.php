@@ -1,7 +1,7 @@
 <?php
 /**
  * ATC IT Marks — Exam /40 + Internal /60 for GIIT IT courses only.
- * Typing and Abacus students are on their own pages.
+ * Typing → typing_marks.php; Abacus / Vedic → abacus_vedic_marks.php (physical centre exam).
  */
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
