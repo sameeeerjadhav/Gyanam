@@ -2791,21 +2791,24 @@ function guessAbacusVedicLevelFromCourse(?string $courseName): string
 
 /**
  * Landscape Abacus / Vedic student certificate blank.
- * Prefers PDF (FPDI), falls back to PNG.
+ * Official source: student_certificate_blank_fields.pdf (clean artwork, no form lines).
+ * PNG extract is preferred on Hostinger because free FPDI often cannot import PDF 1.7.
  *
  * @return array{type:string,path:string}|null
  */
 function abacusVedicStudentCertificateTemplate(): ?array
 {
-    $base = __DIR__ . '/../assets/templates/';
-    // Prefer PNG: blank PDF is often 1.5+ and free FPDI cannot import it on Hostinger.
-    $png = $base . 'gyanam_abacus_vedic_student_certificate.png';
-    if (is_file($png)) {
-        return ['type' => 'png', 'path' => $png];
-    }
-    $pdf = $base . 'gyanam_abacus_vedic_student_certificate.pdf';
-    if (is_file($pdf)) {
-        return ['type' => 'pdf', 'path' => $pdf];
+    $root = __DIR__ . '/../';
+    $base = $root . 'assets/templates/';
+    $candidates = [
+        ['type' => 'png', 'path' => $base . 'gyanam_abacus_vedic_student_certificate.png'],
+        ['type' => 'pdf', 'path' => $base . 'gyanam_abacus_vedic_student_certificate.pdf'],
+        ['type' => 'pdf', 'path' => $root . 'student_certificate_blank_fields.pdf'],
+    ];
+    foreach ($candidates as $c) {
+        if (is_file($c['path'])) {
+            return $c;
+        }
     }
     return null;
 }
@@ -2840,15 +2843,14 @@ function normalizeAbacusCertificateLevel(string $level): string
 
 /**
  * Build the landscape Abacus / Vedic Maths student certificate.
- * Uses the official image.png blank (labels already printed). Only the
- * fill-in values are overlaid so font / weight / place match the blank.
+ * Background = student_certificate_blank_fields.pdf artwork (clean — no form lines).
+ * Text is written in PDF points on the 862×609 page (same unit as the blank).
  *
- * Blank wording:
  *   This is to certify that
- *   Miss/Master ________
- *   has successfully completed ____ level of Abacus / Phonics / Vedic Maths
- *   training and secured ____ Grade.
- *   Gyanam ATC : ____
+ *   {Miss/Master} {Name}
+ *   has successfully completed {level} level of Abacus / Phonics / Vedic Maths
+ *   training and secured {grade} Grade.
+ *   Gyanam ATC : {ATC}
  *   Date / Place  (left of Authorized Signatory)
  *
  * @param array{
@@ -2872,11 +2874,22 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
         }
     }
 
-    $base = __DIR__ . '/../assets/templates/';
-    $pngPath = $base . 'gyanam_abacus_vedic_student_certificate.png';
-    $pdfPath = $base . 'gyanam_abacus_vedic_student_certificate.pdf';
-    if (!is_file($pngPath) && !is_file($pdfPath)) {
-        throw new RuntimeException('Abacus/Vedic certificate blank missing under assets/templates/.');
+    $root = __DIR__ . '/../';
+    $tplBase = $root . 'assets/templates/';
+    $pngPath = $tplBase . 'gyanam_abacus_vedic_student_certificate.png';
+    $pdfPaths = [
+        $root . 'student_certificate_blank_fields.pdf',
+        $tplBase . 'gyanam_abacus_vedic_student_certificate.pdf',
+    ];
+    $pdfPath = null;
+    foreach ($pdfPaths as $p) {
+        if (is_file($p)) {
+            $pdfPath = $p;
+            break;
+        }
+    }
+    if (!is_file($pngPath) && $pdfPath === null) {
+        throw new RuntimeException('student_certificate_blank_fields.pdf (or PNG extract) missing.');
     }
 
     $fullName = trim((string)($data['full_name'] ?? ''));
@@ -2893,109 +2906,86 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
         throw new InvalidArgumentException('full_name, level and grade are required for the certificate.');
     }
 
-    $nativeWpt = 862.0;
-    $nativeHpt = 609.0;
-    $W = $nativeWpt * 25.4 / 72.0;
-    $H = $nativeHpt * 25.4 / 72.0;
-
-    $pdf = new \setasign\Fpdi\Fpdi('L', 'mm');
+    // Blank page is 862 × 609 pt — use pt so SetXY matches the artwork 1:1.
+    $W = 862.0;
+    $H = 609.0;
+    $pdf = new \setasign\Fpdi\Fpdi('L', 'pt', [$W, $H]);
     $pdf->SetAutoPageBreak(false);
     $pdf->SetMargins(0, 0, 0);
 
-    if (is_file($pngPath)) {
-        $pdf->AddPage('L', [$W, $H]);
-        $pdf->Image($pngPath, 0, 0, $W, $H, 'PNG');
-    } else {
+    $placed = false;
+    if ($pdfPath !== null) {
         try {
             $pageCount = $pdf->setSourceFile($pdfPath);
-            if ($pageCount < 1) {
-                throw new RuntimeException('Blank PDF has no pages.');
+            if ($pageCount >= 1) {
+                $tplId = $pdf->importPage(1);
+                $size = $pdf->getTemplateSize($tplId);
+                $W = (float)$size['width'];
+                $H = (float)$size['height'];
+                $pdf->AddPage($W > $H ? 'L' : 'P', [$W, $H]);
+                $pdf->useTemplate($tplId, 0, 0, $W, $H);
+                $placed = true;
             }
-            $tplId = $pdf->importPage(1);
-            $size = $pdf->getTemplateSize($tplId);
-            $W = (float)$size['width'];
-            $H = (float)$size['height'];
-            $pdf->AddPage($W > $H ? 'L' : 'P', [$W, $H]);
-            $pdf->useTemplate($tplId, 0, 0, $W, $H);
         } catch (Throwable $e) {
-            throw new RuntimeException(
-                'Could not load certificate blank. Ensure PNG fallback exists. ' . $e->getMessage(),
-                0,
-                $e
-            );
+            // PDF 1.7 often fails on free FPDI — fall through to PNG extract.
+            $placed = false;
         }
     }
-
-    $sx = $W / $nativeWpt;
-    $sy = $H / $nativeHpt;
-    $mm = static function (float $pt) use ($sx): float {
-        return $pt * $sx;
-    };
-    $mmY = static function (float $pt) use ($sy): float {
-        return $pt * $sy;
-    };
+    if (!$placed) {
+        if (!is_file($pngPath)) {
+            throw new RuntimeException(
+                'Could not import student_certificate_blank_fields.pdf and PNG fallback is missing.'
+            );
+        }
+        $pdf->AddPage('L', [$W, $H]);
+        $pdf->Image($pngPath, 0, 0, $W, $H, 'PNG');
+    }
 
     /*
-     * Measured from image.png (1600×1131 → 862×609 pt).
-     * Blank already has labels; we wipe each line and redraw so honorific/level/grade
-     * sit on the same baselines with the same Helvetica regular ~12pt weight.
+     * Positions on 862×609 blank (from image.png layout reference).
+     * Clean blank has no form text — write everything; no white-out.
+     * FPDF Cell(h=0): baseline ≈ y + 0.3*fontSize → use glyph-top + pad.
      */
     $left = 92.0;
     $fs = 12.0;
-    $pad = 0.40 * $fs; // FPDF Cell(h=0) baseline offset
+    $pad = 0.40 * $fs;
     $ink = [40, 40, 40];
     $blue = [25, 70, 160];
 
-    // Glyph tops from blank
-    $yCertify = 323.6 + $pad;
-    $yName = 357.5 + $pad;
-    $yDone = 392.5 + $pad;
-    $yGrade = 427.5 + $pad;
-    $yAtc = 462.0 + $pad;
-    $yDate = 495.4 + $pad;
-    $yPlace = 525.0 + $pad;
-
-    $pdf->SetFillColor(255, 255, 255);
-    $wipe = static function (float $x, float $y, float $w, float $h) use ($pdf, $mm, $mmY): void {
-        $pdf->Rect($mm($x), $mmY($y), $mm($w), $mmY($y + $h) - $mmY($y), 'F');
-    };
-    // Replace printed form lines (keep logo, Certificate title, signatures, legend)
-    $wipe(88.0, 318.0, 640.0, 22.0);  // This is to certify that
-    $wipe(88.0, 352.0, 640.0, 24.0);  // Miss/Master ____
-    $wipe(88.0, 387.0, 660.0, 24.0);  // completed ____ level of …
-    $wipe(88.0, 422.0, 520.0, 22.0);  // training and secured ____ Grade.
-    $wipe(88.0, 456.0, 420.0, 22.0);  // ATC band (blank has empty gap)
-    $wipe(88.0, 490.0, 300.0, 32.0);  // Date (cover / /20 fully)
-    $wipe(88.0, 518.0, 300.0, 28.0);  // Place
+    $yCertify = 324.0 + $pad;
+    $yName = 358.0 + $pad;
+    $yDone = 393.0 + $pad;
+    $yGrade = 428.0 + $pad;
+    $yAtc = 463.0 + $pad;
+    // Date / Place left of Authorized Signatory (label ~522–535 pt on blank)
+    $yDate = 508.0 + $pad;
+    $yPlace = 532.0 + $pad;
 
     $put = static function (
         string $text,
-        float $ptX,
-        float $ptY,
+        float $x,
+        float $y,
         string $style = '',
         array $rgb = [40, 40, 40]
-    ) use ($pdf, $mm, $mmY, $fs): void {
+    ) use ($pdf, $fs): void {
         $pdf->SetTextColor($rgb[0], $rgb[1], $rgb[2]);
         $pdf->SetFont('Helvetica', $style, $fs);
-        $pdf->SetXY($mm($ptX), $mmY($ptY));
-        $pdf->Cell($pdf->GetStringWidth($text) + 0.8, 0, $text, 0, 0, 'L');
+        $pdf->SetXY($x, $y);
+        $pdf->Cell($pdf->GetStringWidth($text) + 1.0, 0, $text, 0, 0, 'L');
     };
 
-    $putInline = static function (array $parts, float $ptX, float $ptY) use ($pdf, $mm, $mmY, $fs): void {
-        $x = $mm($ptX);
-        $y = $mmY($ptY);
+    $putInline = static function (array $parts, float $x, float $y) use ($pdf, $fs): void {
         foreach ($parts as $part) {
             [$text, $style, $rgb] = $part;
             $pdf->SetTextColor($rgb[0], $rgb[1], $rgb[2]);
             $pdf->SetFont('Helvetica', $style, $fs);
             $pdf->SetXY($x, $y);
             $w = $pdf->GetStringWidth($text);
-            $pdf->Cell($w + 0.15, 0, $text, 0, 0, 'L');
+            $pdf->Cell($w + 0.2, 0, $text, 0, 0, 'L');
             $x += $w;
         }
     };
 
-    // Match blank: regular weight throughout; only course names bold + blue.
     $put('This is to certify that', $left, $yCertify, '', $ink);
     $put($honorific . '  ' . $fullName, $left, $yName, '', $ink);
     $putInline([
