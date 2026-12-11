@@ -2991,47 +2991,44 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
 
     $put('This is to certify that', $left, $yCertify, '', $ink);
 
-    // Miss/Master ____name____  (underline under name, same as image.png)
+    /*
+     * Underline lengths matched to image.png blank (fixed, not text-width):
+     *   name  ~ long (~68% of body) | level ~ medium | grade ~ medium | ATC none
+     */
+    $ulNameLen = 420.0;
+    $ulLevelLen = 170.0;
+    $ulGradeLen = 170.0;
+
+    // Miss/Master _______________
     $honW = $put($honorific . '  ', $left, $yName, '', $ink);
     $nameX = $left + $honW;
-    $pdf->SetFont('Helvetica', '', $fs);
-    $nameW = max($pdf->GetStringWidth($fullName), 148.0);
     $put($fullName, $nameX, $yName, '', $ink);
-    $underline($nameX, $nameX + $nameW + 8.0, $yName);
+    $underline($nameX, $nameX + $ulNameLen, $yName);
 
-    // completed ____ level of Abacus...
+    // completed ________ level of Abacus / Phonics / Vedic Maths
     $prefix1 = 'has successfully completed ';
     $mid1 = ' level of ';
     $course = 'Abacus / Phonics / Vedic Maths';
     $w1 = $put($prefix1, $left, $yDone, '', $ink);
     $lvlX = $left + $w1;
-    $pdf->SetFont('Helvetica', '', $fs);
-    $lvlW = max($pdf->GetStringWidth($level) + 16.0, 36.0);
     $put($level, $lvlX, $yDone, '', $ink);
-    $underline($lvlX, $lvlX + $lvlW, $yDone);
-    $xAfterLvl = $lvlX + $lvlW + 2.0;
+    $underline($lvlX, $lvlX + $ulLevelLen, $yDone);
+    $xAfterLvl = $lvlX + $ulLevelLen + 4.0;
     $wMid = $put($mid1, $xAfterLvl, $yDone, '', $ink);
     $put($course, $xAfterLvl + $wMid, $yDone, 'B', $blue);
 
-    // secured ____ Grade.
+    // secured ________ Grade.
     $prefix2 = 'training and secured ';
     $suffix2 = ' Grade.';
     $w2 = $put($prefix2, $left, $yGrade, '', $ink);
     $grX = $left + $w2;
-    $pdf->SetFont('Helvetica', '', $fs);
-    $grW = max($pdf->GetStringWidth($grade) + 16.0, 40.0);
     $put($grade, $grX, $yGrade, '', $ink);
-    $underline($grX, $grX + $grW, $yGrade);
-    $put($suffix2, $grX + $grW + 2.0, $yGrade, '', $ink);
+    $underline($grX, $grX + $ulGradeLen, $yGrade);
+    $put($suffix2, $grX + $ulGradeLen + 4.0, $yGrade, '', $ink);
 
+    // Gyanam ATC :  (no underline on the blank)
     if ($atcName !== '') {
-        $atcLabel = 'Gyanam ATC :  ';
-        $aw = $put($atcLabel, $left, $yAtc, '', $ink);
-        $atcX = $left + $aw;
-        $pdf->SetFont('Helvetica', '', $fs);
-        $atcW = max($pdf->GetStringWidth($atcName), 120.0);
-        $put($atcName, $atcX, $yAtc, '', $ink);
-        $underline($atcX, $atcX + $atcW + 8.0, $yAtc);
+        $put('Gyanam ATC :  ' . $atcName, $left, $yAtc, '', $ink);
     }
 
     $put('Date :  ' . $printDate, $left, $yDate, '', $ink);
