@@ -152,9 +152,9 @@ function outputStatementOfMarksPdf(array $d): ?string
     $headerTopPad = 3.0;
     $headerGap = 2.5;
     if ($brand === 'abacus') {
-        // Gyanam Abacus logo — wider so it reads clearly on page 2
-        $headerImgW = 110.0;
-        $headerImgH = $headerImgW * (160.0 / 480.0); // 480×160 artwork
+        // Full GYANAM kids / Abacus & Vedic Maths Academy header (1024×431)
+        $headerImgW = min(150.0, $tw * 0.78);
+        $headerImgH = $headerImgW * (431.0 / 1024.0);
         $headerImgX = $x + ($tw - $headerImgW) / 2;
         $headerImgPath = $abacusLogoPath;
         if (!is_file($headerImgPath) && function_exists('admissionFormBrandLogoPath')) {
