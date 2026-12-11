@@ -64,10 +64,10 @@ function outputStatementOfMarksPdf(array $d): ?string
     if (!is_file($headerBannerPath)) {
         $headerBannerPath = __DIR__ . '/../assets/templates/giit_marksheet_header.png';
     }
-    // Prefer colour Gyanam Abacus logo (FPDI/FPDF needs RGB — templates are flattened)
-    $abacusLogoPath = __DIR__ . '/../assets/templates/abacus_marksheet_logo.png';
+    // Prefer black & white Gyanam Abacus / Vedic header (FPDF needs RGB)
+    $abacusLogoPath = __DIR__ . '/../assets/templates/abacus_marksheet_logo_bw.png';
     if (!is_file($abacusLogoPath)) {
-        $abacusLogoPath = __DIR__ . '/../assets/templates/abacus_marksheet_logo_bw.png';
+        $abacusLogoPath = __DIR__ . '/../assets/templates/abacus_marksheet_logo.png';
     }
     if (!is_file($abacusLogoPath) && function_exists('admissionFormBrandLogoPath')) {
         $abacusLogoPath = admissionFormBrandLogoPath('abacus');
