@@ -3109,7 +3109,7 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
     if ($verifyUrl !== '') {
         try {
             // Above signature block, shifted left (page unit = pt)
-            embedCertificateVerifyQr($pdf, $verifyUrl, 680.0, 400.0, 55.0);
+            embedCertificateVerifyQr($pdf, $verifyUrl, 655.0, 375.0, 85.0);
         } catch (Throwable $e) {
             // Non-fatal
         }
