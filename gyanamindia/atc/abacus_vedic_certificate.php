@@ -54,7 +54,6 @@ try {
     $students = [];
 }
 
-$grades = abacusVedicCertificateGrades();
 $templateOk = abacusVedicStudentCertificateTemplatePath() !== null;
 $preselectId = (int)($_GET['admission_id'] ?? 0);
 
