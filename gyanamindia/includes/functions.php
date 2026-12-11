@@ -2840,9 +2840,13 @@ function normalizeAbacusCertificateLevel(string $level): string
 
 /**
  * Build the landscape Abacus / Vedic Maths student certificate.
- * Template artwork is image.png (labels + signatures + legend). Pre-printed
- * form lines are whitened and redrawn at measured coordinates so filled
- * values sit exactly on the blank.
+ *
+ * Body (same Helvetica, same size, same colour):
+ *   1. Miss/Master {Name}
+ *   2. has successfully completed {level} of {courses}
+ *   3. training and secured {grade} Grade.
+ *   4. Gyanam ATC : {ATC}
+ * Date / Place stacked on the left of Authorized Signatory.
  *
  * @param array{
  *   full_name:string,
@@ -2868,7 +2872,6 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
     $base = __DIR__ . '/../assets/templates/';
     $pngPath = $base . 'gyanam_abacus_vedic_student_certificate.png';
     $pdfPath = $base . 'gyanam_abacus_vedic_student_certificate.pdf';
-    // Prefer PNG on shared hosting — free FPDI often cannot import PDF 1.5/1.7 blanks.
     if (!is_file($pngPath) && !is_file($pdfPath)) {
         throw new RuntimeException('Abacus/Vedic certificate blank missing under assets/templates/.');
     }
@@ -2883,15 +2886,18 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
     $atcName = trim((string)($data['atc_name'] ?? ''));
     $place = trim((string)($data['place'] ?? ''));
     $printDate = trim((string)($data['print_date'] ?? date('d/m/Y')));
+    $courses = trim((string)($data['stream'] ?? ''));
+    if ($courses === '') {
+        $courses = 'Abacus / Phonics / Vedic Maths';
+    }
     if ($fullName === '' || $level === '' || $grade === '') {
         throw new InvalidArgumentException('full_name, level and grade are required for the certificate.');
     }
 
-    // Official blank is 862 × 609 points. FPDF/FPDI default unit is mm — convert.
     $nativeWpt = 862.0;
     $nativeHpt = 609.0;
-    $W = $nativeWpt * 25.4 / 72.0; // ~304.0 mm
-    $H = $nativeHpt * 25.4 / 72.0; // ~214.8 mm
+    $W = $nativeWpt * 25.4 / 72.0;
+    $H = $nativeHpt * 25.4 / 72.0;
 
     $pdf = new \setasign\Fpdi\Fpdi('L', 'mm');
     $pdf->SetAutoPageBreak(false);
@@ -2921,7 +2927,6 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
         }
     }
 
-    // Point → mm scale (blank artwork is 862×609 pt).
     $sx = $W / $nativeWpt;
     $sy = $H / $nativeHpt;
     $mm = static function (float $pt) use ($sx): float {
@@ -2931,92 +2936,37 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
         return $pt * $sy;
     };
 
-    /*
-     * Coordinates measured from image.png (1600×1131) → 862×609 pt.
-     * Glyph TOP positions from the blank; FPDF Cell(h=0) draws baseline at
-     * y + 0.3*fontSize, so SetY = top + ~0.4*fontSize to land on the blank.
-     * Left margin x≈171px → 92.1 pt.
-     */
-    $left = 92.1;
-    $bodySize = 12.0;
-    $fpdfTopPad = 0.40 * $bodySize; // ~4.8 pt — align Helvetica glyph tops
-    $yCertify = 324.2 + $fpdfTopPad;
-    $yName = 357.5 + $fpdfTopPad;
-    $yDone = 392.5 + $fpdfTopPad;
-    $yGrade = 427.5 + $fpdfTopPad;
-    $yAtc = 466.0 + $fpdfTopPad; // empty band between grade and date on image.png
-    $yDate = 495.4 + $fpdfTopPad;
-    $yPlace = 516.9 + $fpdfTopPad;
-    $ink = '35,35,35';
-    $blue = '25,70,160';
+    // Same font for every body line. Positions from image.png body band.
+    $left = 92.0;
+    $fontSize = 13.0;
+    $lineGap = 36.0;
+    $y1 = 340.0; // Miss/Master name
+    $y2 = $y1 + $lineGap;
+    $y3 = $y2 + $lineGap;
+    $y4 = $y3 + $lineGap;
 
-    // Cover only the pre-printed form lines (thin strips — do not erase left/right artwork).
-    $pdf->SetFillColor(255, 255, 255);
-    $wipe = static function (float $ptX, float $ptY, float $ptW, float $ptH) use ($pdf, $mm, $mmY): void {
-        $pdf->Rect($mm($ptX), $mmY($ptY), $mm($ptW), $mmY($ptY + $ptH) - $mmY($ptY), 'F');
-    };
-    $wipe(90.0, 318.0, 630.0, 22.0); // This is to certify that
-    $wipe(90.0, 352.0, 630.0, 26.0); // Miss/Master ________
-    $wipe(90.0, 386.0, 650.0, 26.0); // completed ____ level of …
-    $wipe(90.0, 421.0, 540.0, 24.0); // training and secured ____ Grade.
-    $wipe(90.0, 488.0, 320.0, 22.0); // Date : / /20
-    $wipe(90.0, 510.0, 320.0, 26.0); // Place : ________
+    // Date / Place: left of Authorized Signatory (signatory label ~522–535 pt).
+    $yDate = 508.0;
+    $yPlace = 532.0;
 
-    $put = static function (
-        string $text,
-        float $ptX,
-        float $ptY,
-        float $fontPt,
-        string $style = '',
-        string $color = '35,35,35'
-    ) use ($pdf, $mm, $mmY): void {
-        [$r, $g, $b] = array_map('intval', explode(',', $color));
-        $pdf->SetTextColor($r, $g, $b);
-        $pdf->SetFont('Helvetica', $style, $fontPt);
+    $pdf->SetTextColor(35, 35, 35);
+    $pdf->SetFont('Helvetica', '', $fontSize);
+
+    $put = static function (string $text, float $ptX, float $ptY) use ($pdf, $mm, $mmY, $fontSize): void {
+        $pdf->SetFont('Helvetica', '', $fontSize);
+        $pdf->SetTextColor(35, 35, 35);
         $pdf->SetXY($mm($ptX), $mmY($ptY));
         $pdf->Cell($pdf->GetStringWidth($text) + 1.0, 0, $text, 0, 0, 'L');
     };
 
-    $putInline = static function (
-        array $parts,
-        float $ptX,
-        float $ptY
-    ) use ($pdf, $mm, $mmY): void {
-        $x = $mm($ptX);
-        $y = $mmY($ptY);
-        foreach ($parts as $part) {
-            [$text, $fontPt, $style, $color] = $part;
-            [$r, $g, $b] = array_map('intval', explode(',', $color));
-            $pdf->SetTextColor($r, $g, $b);
-            $pdf->SetFont('Helvetica', $style, (float)$fontPt);
-            $pdf->SetXY($x, $y);
-            $w = $pdf->GetStringWidth($text);
-            $pdf->Cell($w + 0.2, 0, $text, 0, 0, 'L');
-            $x += $w;
-        }
-    };
-
-    $put('This is to certify that', $left, $yCertify, $bodySize, '', $ink);
-    $put($honorific . '  ' . $fullName, $left, $yName, $bodySize, 'B', $ink);
-
-    $putInline([
-        ['has successfully completed ', $bodySize, '', $ink],
-        [$level, $bodySize, 'B', $ink],
-        [' level of ', $bodySize, '', $ink],
-        ['Abacus / Phonics / Vedic Maths', $bodySize, 'B', $blue],
-    ], $left, $yDone);
-
-    $putInline([
-        ['training and secured ', $bodySize, '', $ink],
-        [$grade, $bodySize, 'B', $ink],
-        [' Grade.', $bodySize, '', $ink],
-    ], $left, $yGrade);
-
+    $put($honorific . '  ' . $fullName, $left, $y1);
+    $put('has successfully completed ' . $level . ' of ' . $courses, $left, $y2);
+    $put('training and secured ' . $grade . ' Grade.', $left, $y3);
     if ($atcName !== '') {
-        $put('Gyanam ATC :  ' . $atcName, $left, $yAtc, $bodySize, 'B', $ink);
+        $put('Gyanam ATC :  ' . $atcName, $left, $y4);
     }
-    $put('Date :  ' . $printDate, $left, $yDate, $bodySize, '', $ink);
-    $put('Place :  ' . ($place !== '' ? $place : '—'), $left, $yPlace, $bodySize, '', $ink);
+    $put('Date :  ' . $printDate, $left, $yDate);
+    $put('Place :  ' . ($place !== '' ? $place : '—'), $left, $yPlace);
 
     return $pdf->Output('S');
 }
