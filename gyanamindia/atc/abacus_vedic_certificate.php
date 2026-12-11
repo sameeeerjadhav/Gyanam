@@ -199,24 +199,32 @@ foreach ($rows as $r) {
     <link rel="stylesheet" href="../assets/css/management.css">
     <link rel="stylesheet" href="../assets/css/notifications.css">
     <style>
-        .av-page { max-width: 1180px; }
+        .av-page { width: 100%; max-width: none; }
         .av-hero {
             border-radius: 18px; padding: 1.25rem 1.35rem 1.3rem; margin-bottom: 1.1rem;
             background:
                 radial-gradient(900px 220px at 0% 0%, rgba(16,185,129,.18), transparent 55%),
                 linear-gradient(135deg, #064e3b 0%, #0f766e 55%, #115e59 100%);
-            color: #ecfdf5; box-shadow: 0 10px 28px rgba(6,78,59,.18);
+            color: #ffffff !important; box-shadow: 0 10px 28px rgba(6,78,59,.18);
+        }
+        .av-hero h3,
+        .av-hero p,
+        .av-hero strong,
+        .av-hero .av-place,
+        .av-hero .av-key,
+        .av-hero .av-key span {
+            color: #ffffff !important;
         }
         .av-hero h3 { margin: 0 0 .35rem; font-size: 1.15rem; font-weight: 800; }
-        .av-hero p { margin: 0; font-size: .86rem; line-height: 1.5; opacity: .92; font-weight: 550; max-width: 54rem; }
+        .av-hero p { margin: 0; font-size: .86rem; line-height: 1.55; opacity: 1; font-weight: 600; max-width: none; }
         .av-hero .av-place {
-            display: inline-flex; margin-top: .75rem; background: rgba(255,255,255,.12);
-            border: 1px solid rgba(255,255,255,.18); border-radius: 999px; padding: .28rem .7rem;
+            display: inline-flex; margin-top: .75rem; background: rgba(255,255,255,.14);
+            border: 1px solid rgba(255,255,255,.22); border-radius: 999px; padding: .28rem .7rem;
             font-size: .75rem; font-weight: 700;
         }
         .av-key { margin-top: .65rem; display: flex; flex-wrap: wrap; gap: .4rem; }
         .av-key span {
-            background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.16);
+            background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.2);
             border-radius: 999px; padding: .2rem .55rem; font-size: .68rem; font-weight: 700;
         }
         .av-kpi { display: grid; grid-template-columns: repeat(4, 1fr); gap: .85rem; margin-bottom: 1.1rem; }
@@ -246,8 +254,9 @@ foreach ($rows as $r) {
         .av-search:focus { outline: none; border-color: #14b8a6; box-shadow: 0 0 0 3px rgba(20,184,166,.15); }
         .av-row-head, .av-row {
             display: grid;
-            grid-template-columns: minmax(220px, 1.5fr) 80px 110px 120px 80px 120px 120px;
-            gap: .75rem; align-items: center; padding: .95rem 1.15rem;
+            grid-template-columns: minmax(260px, 2fr) 90px 120px minmax(130px, 1fr) 100px 130px 140px;
+            gap: .85rem; align-items: center; padding: .95rem 1.25rem;
+            width: 100%;
         }
         .av-row-head {
             background: #f8fafc; border-bottom: 1px solid #eef2f7;
