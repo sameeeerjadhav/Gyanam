@@ -12,6 +12,81 @@ requireLogin(['Admin']);
 $pdo = getDBConnection();
 $userName = sanitize(getUserName());
 
+// ── JSON: DLC ATC breakdown for the details modal ───────────────────────────
+if (isset($_GET['action']) && $_GET['action'] === 'get_dlc_details') {
+    header('Content-Type: application/json; charset=utf-8');
+    $dlcId = (int)($_GET['dlc_id'] ?? 0);
+    if ($dlcId <= 0) {
+        echo json_encode(['success' => false, 'message' => 'Missing DLC id']);
+        exit;
+    }
+    try {
+        $dlcStmt = $pdo->prepare("
+            SELECT id, name, district, taluka, state, status
+            FROM dlc_offices
+            WHERE id = ?
+            LIMIT 1
+        ");
+        $dlcStmt->execute([$dlcId]);
+        $dlc = $dlcStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$dlc) {
+            echo json_encode(['success' => false, 'message' => 'DLC not found']);
+            exit;
+        }
+
+        $atcStmt = $pdo->prepare("
+            SELECT
+                atc.id,
+                atc.name,
+                atc.atc_code,
+                atc.city,
+                atc.district,
+                atc.center_type,
+                atc.status,
+                COUNT(DISTINCT adm.id) AS student_count,
+                COALESCE(SUM(adm.course_fees - adm.discount_amount), 0) AS total_revenue,
+                COALESCE(SUM(adm.fees_paid), 0) AS collected,
+                COALESCE(SUM(adm.fees_pending), 0) AS pending
+            FROM atc_centers atc
+            LEFT JOIN admissions adm ON adm.atc_id = atc.id AND adm.status = 'Active'
+            WHERE atc.dlc_id = ? AND atc.status = 'Active'
+            GROUP BY atc.id
+            ORDER BY collected DESC, atc.name ASC
+        ");
+        $atcStmt->execute([$dlcId]);
+        $atcs = $atcStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        $totals = [
+            'atc_count' => count($atcs),
+            'student_count' => 0,
+            'total_revenue' => 0.0,
+            'collected' => 0.0,
+            'pending' => 0.0,
+        ];
+        foreach ($atcs as &$row) {
+            $row['student_count'] = (int)$row['student_count'];
+            $row['total_revenue'] = (float)$row['total_revenue'];
+            $row['collected'] = (float)$row['collected'];
+            $row['pending'] = (float)$row['pending'];
+            $totals['student_count'] += $row['student_count'];
+            $totals['total_revenue'] += $row['total_revenue'];
+            $totals['collected'] += $row['collected'];
+            $totals['pending'] += $row['pending'];
+        }
+        unset($row);
+
+        echo json_encode([
+            'success' => true,
+            'dlc' => $dlc,
+            'atcs' => $atcs,
+            'totals' => $totals,
+        ]);
+    } catch (Throwable $e) {
+        echo json_encode(['success' => false, 'message' => 'Could not load DLC details']);
+    }
+    exit;
+}
+
 // Date filters
 $startDate = $_GET['start_date'] ?? date('Y-m-01'); // First day of current month
 $endDate = $_GET['end_date'] ?? date('Y-m-d'); // Today
@@ -873,25 +948,38 @@ $topATCs = $stmt->fetchAll(PDO::FETCH_ASSOC);
 .modal-body::-webkit-scrollbar-thumb:hover { background: var(--text-4); }
 </style>
 <script>
+function inr(n) {
+    return '₹ ' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
+}
+
 async function viewDLCDetails(dlcId) {
-    document.getElementById('dlcDetailsModal').classList.add('active');
-    
+    const modal = document.getElementById('dlcDetailsModal');
+    const content = document.getElementById('dlcDetailsContent');
+    modal.classList.add('active');
+    content.innerHTML = `
+        <div style="text-align: center; padding: 3rem;">
+            <p style="color: var(--text-3);">Loading details...</p>
+        </div>
+    `;
+
     try {
-        const response = await fetch(`atc_centers.php?action=get_dlc_atcs&dlc_id=${dlcId}`);
+        const response = await fetch(`reports.php?action=get_dlc_details&dlc_id=${encodeURIComponent(dlcId)}`, {
+            headers: { 'Accept': 'application/json' }
+        });
         const data = await response.json();
-        
+
         if (data.success) {
             displayDLCDetails(data);
         } else {
-            document.getElementById('dlcDetailsContent').innerHTML = `
+            content.innerHTML = `
                 <div style="text-align: center; padding: 3rem;">
-                    <p style="color: var(--text-3);">Error loading details</p>
+                    <p style="color: var(--text-3);">${data.message || 'Error loading details'}</p>
                 </div>
             `;
         }
     } catch (error) {
         console.error('Error:', error);
-        document.getElementById('dlcDetailsContent').innerHTML = `
+        content.innerHTML = `
             <div style="text-align: center; padding: 3rem;">
                 <p style="color: var(--text-3);">Error loading DLC details</p>
             </div>
@@ -900,12 +988,83 @@ async function viewDLCDetails(dlcId) {
 }
 
 function displayDLCDetails(data) {
-    document.getElementById('dlcDetailsTitle').textContent = 'DLC ATC Centers';
+    const dlc = data.dlc || {};
+    const atcs = data.atcs || [];
+    const totals = data.totals || {};
+    const place = [dlc.district, dlc.taluka, dlc.state].filter(Boolean).join(', ');
+
+    document.getElementById('dlcDetailsTitle').textContent = dlc.name || 'DLC Details';
+
+    let rows = '';
+    if (!atcs.length) {
+        rows = `<tr><td colspan="7" style="text-align:center;color:var(--text-3);padding:1.5rem;">No ATC centers linked to this DLC.</td></tr>`;
+    } else {
+        rows = atcs.map((a) => {
+            const rate = a.total_revenue > 0 ? Math.round((a.collected / a.total_revenue) * 1000) / 10 : 0;
+            const loc = [a.city, a.district].filter(Boolean).join(', ') || '—';
+            return `
+                <tr>
+                    <td>
+                        <div class="cell-name">${escapeHtml(a.name || '—')}</div>
+                        <div style="font-size:.75rem;color:var(--text-3);margin-top:.15rem;">${escapeHtml(a.atc_code || '')}</div>
+                    </td>
+                    <td>${escapeHtml(loc)}</td>
+                    <td>${escapeHtml(a.center_type || '—')}</td>
+                    <td><strong>${a.student_count || 0}</strong></td>
+                    <td class="fee-amount">${inr(a.total_revenue)}</td>
+                    <td class="fee-collected">${inr(a.collected)}</td>
+                    <td class="fee-pending">${inr(a.pending)} <span style="color:var(--text-3);font-size:.75rem;">(${rate}%)</span></td>
+                </tr>
+            `;
+        }).join('');
+    }
+
     document.getElementById('dlcDetailsContent').innerHTML = `
-        <div style="padding: 1.5rem;">
-            <p style="color: var(--text-2);">Detailed breakdown will be displayed here</p>
+        <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.75rem;margin-bottom:1.25rem;">
+            <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:.85rem 1rem;">
+                <div style="font-size:.72rem;font-weight:700;color:var(--text-3);text-transform:uppercase;">ATC Centers</div>
+                <div style="font-size:1.25rem;font-weight:800;margin-top:.25rem;">${totals.atc_count || 0}</div>
+            </div>
+            <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:.85rem 1rem;">
+                <div style="font-size:.72rem;font-weight:700;color:var(--text-3);text-transform:uppercase;">Students</div>
+                <div style="font-size:1.25rem;font-weight:800;margin-top:.25rem;">${totals.student_count || 0}</div>
+            </div>
+            <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:.85rem 1rem;">
+                <div style="font-size:.72rem;font-weight:700;color:var(--text-3);text-transform:uppercase;">Collected</div>
+                <div style="font-size:1.25rem;font-weight:800;margin-top:.25rem;color:#059669;">${inr(totals.collected)}</div>
+            </div>
+            <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:.85rem 1rem;">
+                <div style="font-size:.72rem;font-weight:700;color:var(--text-3);text-transform:uppercase;">Pending</div>
+                <div style="font-size:1.25rem;font-weight:800;margin-top:.25rem;color:#d97706;">${inr(totals.pending)}</div>
+            </div>
+        </div>
+        <p style="margin:0 0 1rem;color:var(--text-3);font-size:.85rem;font-weight:600;">${escapeHtml(place || '—')}</p>
+        <div class="table-card" style="margin:0;box-shadow:none;">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>ATC Center</th>
+                        <th>Location</th>
+                        <th>Type</th>
+                        <th>Students</th>
+                        <th>Revenue</th>
+                        <th>Collected</th>
+                        <th>Pending</th>
+                    </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+            </table>
         </div>
     `;
+}
+
+function escapeHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 function closeDLCModal() {
