@@ -181,7 +181,7 @@ if ($_sidebarInitials === '') {
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></svg>
                 <span>Typing Marks</span>
             </a>
-            <a href="abacus_vedic_marks.php" class="nav-link <?= $currentPage === 'abacus_vedic_marks.php' ? 'active' : '' ?>" data-tooltip="Abacus / Vedic Marks">
+            <a href="abacus_vedic_certificate.php" class="nav-link <?= in_array($currentPage, ['abacus_vedic_marks.php', 'abacus_vedic_certificate.php'], true) ? 'active' : '' ?>" data-tooltip="Abacus / Vedic Marks">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>
                 <span>Abacus / Vedic Marks</span>
             </a>
