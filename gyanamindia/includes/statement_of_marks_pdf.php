@@ -64,9 +64,10 @@ function outputStatementOfMarksPdf(array $d): ?string
     if (!is_file($headerBannerPath)) {
         $headerBannerPath = __DIR__ . '/../assets/templates/giit_marksheet_header.png';
     }
-    $abacusLogoPath = __DIR__ . '/../assets/templates/abacus_marksheet_logo_bw.png';
+    // Prefer colour Gyanam Abacus logo (FPDI/FPDF needs RGB — templates are flattened)
+    $abacusLogoPath = __DIR__ . '/../assets/templates/abacus_marksheet_logo.png';
     if (!is_file($abacusLogoPath)) {
-        $abacusLogoPath = __DIR__ . '/../assets/templates/abacus_marksheet_logo.png';
+        $abacusLogoPath = __DIR__ . '/../assets/templates/abacus_marksheet_logo_bw.png';
     }
     if (!is_file($abacusLogoPath) && function_exists('admissionFormBrandLogoPath')) {
         $abacusLogoPath = admissionFormBrandLogoPath('abacus');
@@ -151,10 +152,14 @@ function outputStatementOfMarksPdf(array $d): ?string
     $headerTopPad = 3.0;
     $headerGap = 2.5;
     if ($brand === 'abacus') {
-        $headerImgW = 78.0;
-        $headerImgH = 26.0;
+        // Gyanam Abacus logo — wider so it reads clearly on page 2
+        $headerImgW = 110.0;
+        $headerImgH = $headerImgW * (160.0 / 480.0); // 480×160 artwork
         $headerImgX = $x + ($tw - $headerImgW) / 2;
         $headerImgPath = $abacusLogoPath;
+        if (!is_file($headerImgPath) && function_exists('admissionFormBrandLogoPath')) {
+            $headerImgPath = admissionFormBrandLogoPath('abacus');
+        }
     } else {
         $headerImgW = $tw * 0.65;
         $headerImgH = $headerImgW * (520.0 / 1280.0); // keep banner aspect
@@ -386,13 +391,32 @@ function outputStatementOfMarksPdf(array $d): ?string
         }
     }
 
+    // Signatory label — wrap inside the right box (long "For Gyanam Abacus" was overflowing)
     $pdf->SetTextColor(0, 0, 0);
-    $pdf->SetFont('Times', 'B', $FONT);
-    $pdf->SetXY($sx + 1, $textY);
-    $pdf->Cell($rightW - 2, 4.2, $signatory, 0, 0, 'C');
-    $pdf->SetFont('Times', '', 8.5);
-    $pdf->SetXY($sx + 1, $textY + 4.5);
-    $pdf->Cell($rightW - 2, 4.0, 'Gyanam India Educational Services', 0, 0, 'C');
+    $sigLabelW = max(8.0, $rightW - 2.0);
+    $sigLabelX = $sx + 1.0;
+    $pdf->SetFont('Times', 'B', 8.0);
+    $pdf->SetXY($sigLabelX, $textY);
+    $pdf->MultiCell($sigLabelW, 3.6, $signatory, 0, 'C');
+    $afterSigLabelY = $pdf->GetY();
+    $pdf->SetFont('Times', '', 7.5);
+    $pdf->SetXY($sigLabelX, $afterSigLabelY + 0.4);
+    $pdf->MultiCell($sigLabelW, 3.4, 'Gyanam India Educational Services', 0, 'C');
+    // Keep seal below wrapped text
+    $textBottom = max($textBottom, $pdf->GetY() + 0.5);
+    if (!$isTyping) {
+        $sealPadTop = 1.2;
+        $sealPadBottom = 1.5;
+        $sealAvailH = max(10.0, $boxBottom - $textBottom - $sealPadTop - $sealPadBottom);
+        $sealSize = min($sealPrefer, $rightW - 5.0, $sealAvailH);
+        $sealX = $sx + ($rightW - $sealSize) / 2;
+        $sealY = $textBottom + $sealPadTop + max(0.0, ($sealAvailH - $sealSize) / 2);
+    } else {
+        $sealY = max($sealY, $textBottom + 1.0);
+        if ($sealY + $sealSize > $boxBottom - 1.0) {
+            $sealSize = max(10.0, $boxBottom - 1.0 - $sealY);
+        }
+    }
     if (is_file($sealPath)) {
         try {
             $pdf->Image($sealPath, $sealX, $sealY, $sealSize, $sealSize);
