@@ -1,8 +1,8 @@
 <?php
 /**
  * Admin — Abacus / Vedic Maths grades + certificate download
- * HO prints/dispatches certificates. ATC enters grade only after share paid.
- * Admin can set/override grade and download/preview PDFs.
+ * Lists only Abacus / Vedic Maths course students.
+ * Admin can set/correct grades and download landscape certificates for dispatch.
  */
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
@@ -39,7 +39,21 @@ try {
     }
 }
 
-$filterAtcId = (int)($_GET['atc_id'] ?? 0);
+$src = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' ? $_POST : $_GET;
+$filterAtcId = (int)($src['atc_id'] ?? 0);
+$filterStream = strtolower(trim((string)($src['stream'] ?? '')));
+if (!in_array($filterStream, ['', 'abacus', 'vedic'], true)) {
+    $filterStream = '';
+}
+$filterShare = strtolower(trim((string)($src['share'] ?? '')));
+if (!in_array($filterShare, ['', 'paid', 'unpaid'], true)) {
+    $filterShare = '';
+}
+$filterGrade = strtolower(trim((string)($src['grade_status'] ?? '')));
+if (!in_array($filterGrade, ['', 'saved', 'pending'], true)) {
+    $filterGrade = '';
+}
+$filterQ = trim((string)($src['q'] ?? ''));
 
 function adminAbacusPhotoUrl(?string $photoRel): string
 {
@@ -47,11 +61,23 @@ function adminAbacusPhotoUrl(?string $photoRel): string
     if ($photoRel === '') {
         return '';
     }
-    $fs = __DIR__ . '/../' . ltrim(str_replace('\\', '/', $photoRel), '/');
+    $rel = ltrim(str_replace('\\', '/', $photoRel), '/');
+    $fs = __DIR__ . '/../' . $rel;
     if (!is_file($fs)) {
         return '';
     }
-    return '../' . ltrim(str_replace('\\', '/', $photoRel), '/');
+    return '../' . $rel;
+}
+
+/** Strict: admission course name must mention Abacus or Vedic. */
+function isStrictAbacusVedicAdmission(?string $courseType, ?string $courseName): bool
+{
+    $cn = strtolower(trim((string)$courseName));
+    if ($cn !== '' && (str_contains($cn, 'abacus') || str_contains($cn, 'vedic'))) {
+        return true;
+    }
+    $ct = strtolower(trim((string)$courseType));
+    return str_contains($ct, 'abacus') || str_contains($ct, 'vedic');
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade'])) {
@@ -59,7 +85,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade']))
     $grade = trim((string)($_POST['grade'] ?? ''));
     $scoreRaw = trim((string)($_POST['score'] ?? ''));
     $score = $scoreRaw !== '' ? $scoreRaw : null;
-    $keepAtc = (int)($_POST['atc_id'] ?? $filterAtcId);
 
     if ($admissionId <= 0) {
         $flashErr = 'Invalid student.';
@@ -75,7 +100,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade']))
         $row = $chk->fetch(PDO::FETCH_ASSOC);
         if (!$row) {
             $flashErr = 'Student not found.';
-        } elseif (!isAbacusOrVedicCourse($row['course_type'] ?? null, $row['course'] ?? null)) {
+        } elseif (!isStrictAbacusVedicAdmission($row['course_type'] ?? null, $row['course'] ?? null)) {
             $flashErr = 'Not an Abacus / Vedic Maths student.';
         } else {
             $level = abacusVedicLevelFromCourseName($row['course'] ?? '');
@@ -98,9 +123,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade']))
             }
         }
     }
-    if ($keepAtc > 0) {
-        $filterAtcId = $keepAtc;
-    }
 }
 
 $paidMap = getHoSharePaidAdmissionIds($pdo, $filterAtcId > 0 ? $filterAtcId : null);
@@ -121,14 +143,28 @@ try {
           AND (
                 LOWER(COALESCE(a.course, '')) LIKE '%abacus%'
              OR LOWER(COALESCE(a.course, '')) LIKE '%vedic%'
-             OR LOWER(COALESCE(c.course_type, '')) LIKE '%abacus%'
-             OR LOWER(COALESCE(c.course_type, '')) LIKE '%vedic%'
           )
     ";
     $params = [];
     if ($filterAtcId > 0) {
         $sql .= ' AND a.atc_id = ?';
         $params[] = $filterAtcId;
+    }
+    if ($filterStream === 'abacus') {
+        $sql .= " AND LOWER(COALESCE(a.course, '')) LIKE '%abacus%' AND LOWER(COALESCE(a.course, '')) NOT LIKE '%vedic%'";
+    } elseif ($filterStream === 'vedic') {
+        $sql .= " AND LOWER(COALESCE(a.course, '')) LIKE '%vedic%'";
+    }
+    if ($filterQ !== '') {
+        $sql .= " AND (
+            LOWER(CONCAT_WS(' ', a.first_name, a.middle_name, a.last_name)) LIKE ?
+            OR LOWER(COALESCE(a.registration_id, '')) LIKE ?
+            OR LOWER(COALESCE(a.roll_no, '')) LIKE ?
+            OR LOWER(COALESCE(a.course, '')) LIKE ?
+            OR LOWER(COALESCE(atc.name, '')) LIKE ?
+        )";
+        $like = '%' . mb_strtolower($filterQ) . '%';
+        array_push($params, $like, $like, $like, $like, $like);
     }
     $sql .= ' ORDER BY atc.name ASC, a.first_name ASC, a.last_name ASC, a.id DESC';
     $st = $pdo->prepare($sql);
@@ -139,7 +175,7 @@ try {
         if ($id <= 0 || isset($seen[$id])) {
             continue;
         }
-        if (!isAbacusOrVedicCourse($row['course_type'] ?? null, $row['course'] ?? null)) {
+        if (!isStrictAbacusVedicAdmission($row['course_type'] ?? null, $row['course'] ?? null)) {
             continue;
         }
         $seen[$id] = true;
@@ -161,6 +197,21 @@ foreach ($students as $s) {
     $level = abacusVedicLevelFromCourseName($s['course'] ?? '');
     $photoUrl = adminAbacusPhotoUrl($s['photo'] ?? null);
     $sharePaid = !empty($s['ho_share_paid']) || isset($paidMap[$sid]);
+    $complete = $saved !== null && ($saved['grade'] ?? '') !== '';
+
+    if ($filterShare === 'paid' && !$sharePaid) {
+        continue;
+    }
+    if ($filterShare === 'unpaid' && $sharePaid) {
+        continue;
+    }
+    if ($filterGrade === 'saved' && !$complete) {
+        continue;
+    }
+    if ($filterGrade === 'pending' && $complete) {
+        continue;
+    }
+
     $name = studentDisplayNameFrom($s);
     $initials = '';
     foreach (preg_split('/\s+/', $name) ?: [] as $part) {
@@ -174,7 +225,6 @@ foreach ($students as $s) {
     if ($initials === '') {
         $initials = '?';
     }
-    $complete = $saved !== null && ($saved['grade'] ?? '') !== '';
     $rows[] = [
         'id' => $sid,
         'atc_id' => (int)($s['atc_id'] ?? 0),
@@ -195,11 +245,23 @@ foreach ($students as $s) {
     ];
 }
 $savedCount = 0;
+$paidCount = 0;
 foreach ($rows as $r) {
     if (!empty($r['complete'])) {
         $savedCount++;
     }
+    if (!empty($r['share_paid'])) {
+        $paidCount++;
+    }
 }
+
+$filterQs = http_build_query(array_filter([
+    'atc_id' => $filterAtcId > 0 ? $filterAtcId : null,
+    'stream' => $filterStream !== '' ? $filterStream : null,
+    'share' => $filterShare !== '' ? $filterShare : null,
+    'grade_status' => $filterGrade !== '' ? $filterGrade : null,
+    'q' => $filterQ !== '' ? $filterQ : null,
+], static fn($v) => $v !== null && $v !== ''));
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -213,16 +275,21 @@ foreach ($rows as $r) {
     <link rel="stylesheet" href="../assets/css/management.css">
     <link rel="stylesheet" href="../assets/css/notifications.css">
     <style>
-        .av-page { max-width: 1240px; }
+        .av-page { width: 100%; max-width: none; }
         .av-hero {
             border-radius: 18px; padding: 1.25rem 1.35rem; margin-bottom: 1.1rem;
             background: linear-gradient(135deg, #0f172a 0%, #134e4a 55%, #0f766e 100%);
-            color: #ecfdf5; box-shadow: 0 10px 28px rgba(15,23,42,.18);
+            color: #ffffff !important; box-shadow: 0 10px 28px rgba(15,23,42,.18);
         }
-        .av-hero h3 { margin: 0 0 .35rem; font-size: 1.15rem; font-weight: 800; }
-        .av-hero p { margin: 0; font-size: .86rem; line-height: 1.5; opacity: .92; max-width: 56rem; }
-        .av-kpi { display: grid; grid-template-columns: repeat(3, 1fr); gap: .85rem; margin-bottom: 1.1rem; }
-        .av-kpi article { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 1rem 1.1rem; }
+        .av-hero h3,
+        .av-hero p,
+        .av-hero strong {
+            color: #ffffff !important;
+        }
+        .av-hero h3 { margin: 0 0 .4rem; font-size: 1.15rem; font-weight: 800; }
+        .av-hero p { margin: 0; font-size: .88rem; line-height: 1.55; font-weight: 600; max-width: none; opacity: 1; }
+        .av-kpi { display: grid; grid-template-columns: repeat(4, 1fr); gap: .85rem; margin-bottom: 1.1rem; }
+        .av-kpi article { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 1rem 1.1rem; width: 100%; }
         .av-kpi strong { display: block; font-size: 1.45rem; font-weight: 800; color: #0f172a; }
         .av-kpi span { display: block; margin-top: .3rem; font-size: .68rem; font-weight: 750; letter-spacing: .05em; text-transform: uppercase; color: #64748b; }
         .av-flash { border-radius: 12px; padding: .8rem 1rem; margin-bottom: 1rem; font-weight: 700; font-size: .88rem; }
@@ -230,27 +297,33 @@ foreach ($rows as $r) {
         .av-flash.err { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
         .av-flash.warn { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; }
         .av-filters {
-            display: flex; flex-wrap: wrap; gap: .75rem; align-items: end;
-            background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 1rem 1.1rem; margin-bottom: 1rem;
+            display: grid;
+            grid-template-columns: repeat(5, minmax(140px, 1fr)) auto;
+            gap: .75rem; align-items: end;
+            background: #fff; border: 1px solid #e2e8f0; border-radius: 16px;
+            padding: 1rem 1.15rem; margin-bottom: 1rem; width: 100%;
         }
-        .av-filters label { display: block; font-size: .72rem; font-weight: 750; color: #64748b; margin-bottom: .3rem; text-transform: uppercase; letter-spacing: .04em; }
+        .av-filters label { display: block; font-size: .7rem; font-weight: 750; color: #64748b; margin-bottom: .3rem; text-transform: uppercase; letter-spacing: .04em; }
         .av-filters select, .av-filters input {
-            height: 40px; border: 1.5px solid #e2e8f0; border-radius: 10px; padding: 0 .75rem; font-weight: 600; min-width: 220px;
+            width: 100%; height: 40px; border: 1.5px solid #e2e8f0; border-radius: 10px; padding: 0 .75rem; font-weight: 600;
         }
-        .av-filters .av-go {
-            height: 40px; padding: 0 1rem; border: none; border-radius: 10px; background: #0f766e; color: #fff; font-weight: 800; cursor: pointer;
+        .av-filters .av-go, .av-filters .av-reset {
+            height: 40px; padding: 0 1rem; border-radius: 10px; font-weight: 800; cursor: pointer; border: none;
         }
-        .av-panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 18px; overflow: hidden; }
+        .av-filters .av-go { background: #0f766e; color: #fff; }
+        .av-filters .av-reset { background: #fff; color: #334155; border: 1.5px solid #e2e8f0; text-decoration: none; display: inline-flex; align-items: center; }
+        .av-filter-actions { display: flex; gap: .45rem; }
+        .av-panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 18px; overflow: hidden; width: 100%; }
         .av-panel-head {
             display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
             padding: 1rem 1.15rem; border-bottom: 1px solid #f1f5f9; background: #f8fafc;
         }
         .av-panel-head h3 { margin: 0; font-size: 1rem; font-weight: 800; }
-        .av-search { height: 38px; border: 1.5px solid #e2e8f0; border-radius: 10px; padding: 0 .8rem; min-width: 240px; font-weight: 600; }
+        .av-panel-head p { margin: .2rem 0 0; font-size: .78rem; color: #64748b; font-weight: 600; }
         .av-row-head, .av-row {
             display: grid;
-            grid-template-columns: minmax(240px, 1.5fr) 120px 72px 100px 110px 72px 100px minmax(200px, 1fr);
-            gap: .65rem; align-items: center; padding: .9rem 1.1rem;
+            grid-template-columns: minmax(260px, 2fr) minmax(140px, 1.1fr) 80px 100px minmax(120px, .9fr) 90px 110px minmax(220px, 1.2fr);
+            gap: .75rem; align-items: center; padding: .95rem 1.2rem; width: 100%;
         }
         .av-row-head {
             background: #f8fafc; font-size: .66rem; font-weight: 800; letter-spacing: .05em;
@@ -259,7 +332,7 @@ foreach ($rows as $r) {
         .av-row { border-top: 1px solid #f1f5f9; }
         .av-row:hover { background: #f8fafc; }
         .av-stu { display: flex; gap: .75rem; align-items: center; min-width: 0; }
-        .av-photo { width: 48px; height: 60px; border-radius: 9px; object-fit: cover; border: 1.5px solid #e2e8f0; }
+        .av-photo { width: 48px; height: 60px; border-radius: 9px; object-fit: cover; border: 1.5px solid #e2e8f0; background: #f1f5f9; }
         .av-photo-ph {
             width: 48px; height: 60px; border-radius: 9px; display: grid; place-items: center;
             background: #ccfbf1; color: #0f766e; font-weight: 800; border: 1.5px solid #99f6e4;
@@ -287,8 +360,9 @@ foreach ($rows as $r) {
         .av-btn.ghost { background: #fff; color: #0f766e; border: 1.5px solid #99f6e4; }
         .av-btn:disabled { opacity: .4; cursor: not-allowed; }
         .av-empty { padding: 2.2rem 1rem; text-align: center; color: #64748b; font-weight: 600; }
-        @media (max-width: 1100px) {
-            .av-kpi { grid-template-columns: 1fr; }
+        @media (max-width: 1200px) {
+            .av-filters { grid-template-columns: 1fr 1fr; }
+            .av-kpi { grid-template-columns: 1fr 1fr; }
             .av-row-head { display: none; }
             .av-row { grid-template-columns: 1fr 1fr; }
             .av-stu, .av-actions { grid-column: 1 / -1; }
@@ -322,18 +396,20 @@ foreach ($rows as $r) {
                     <p>
                         ATC can save grades only after HO share is paid. You can set or correct grades here and download the landscape certificate for printing and dispatch.
                         Level is always taken from the course name. Place on the certificate is the ATC city.
+                        Only Abacus and Vedic Maths course students are listed.
                     </p>
                 </div>
 
                 <div class="av-kpi">
                     <article><strong><?= count($rows) ?></strong><span>Students listed</span></article>
+                    <article><strong><?= $paidCount ?></strong><span>Share paid</span></article>
                     <article><strong><?= $savedCount ?></strong><span>Grade saved</span></article>
                     <article><strong><?= count($rows) - $savedCount ?></strong><span>Grade pending</span></article>
                 </div>
 
-                <form class="av-filters" method="get">
+                <form class="av-filters" method="get" action="abacus_vedic_certificates.php">
                     <div>
-                        <label for="atc_id">Filter by ATC</label>
+                        <label for="atc_id">ATC</label>
                         <select name="atc_id" id="atc_id">
                             <option value="0">All ATCs</option>
                             <?php foreach ($atcs as $a): ?>
@@ -343,7 +419,38 @@ foreach ($rows as $r) {
                             <?php endforeach; ?>
                         </select>
                     </div>
-                    <button type="submit" class="av-go">Apply</button>
+                    <div>
+                        <label for="stream">Stream</label>
+                        <select name="stream" id="stream">
+                            <option value="" <?= $filterStream === '' ? 'selected' : '' ?>>Abacus + Vedic</option>
+                            <option value="abacus" <?= $filterStream === 'abacus' ? 'selected' : '' ?>>Abacus only</option>
+                            <option value="vedic" <?= $filterStream === 'vedic' ? 'selected' : '' ?>>Vedic Maths only</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="share">HO share</label>
+                        <select name="share" id="share">
+                            <option value="" <?= $filterShare === '' ? 'selected' : '' ?>>All</option>
+                            <option value="paid" <?= $filterShare === 'paid' ? 'selected' : '' ?>>Share paid</option>
+                            <option value="unpaid" <?= $filterShare === 'unpaid' ? 'selected' : '' ?>>Share unpaid</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="grade_status">Grade</label>
+                        <select name="grade_status" id="grade_status">
+                            <option value="" <?= $filterGrade === '' ? 'selected' : '' ?>>All</option>
+                            <option value="saved" <?= $filterGrade === 'saved' ? 'selected' : '' ?>>Grade saved</option>
+                            <option value="pending" <?= $filterGrade === 'pending' ? 'selected' : '' ?>>Grade pending</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="q">Search</label>
+                        <input type="search" name="q" id="q" value="<?= htmlspecialchars($filterQ) ?>" placeholder="Name, reg ID, course, ATC" autocomplete="off">
+                    </div>
+                    <div class="av-filter-actions">
+                        <button type="submit" class="av-go">Apply</button>
+                        <a class="av-reset" href="abacus_vedic_certificates.php">Reset</a>
+                    </div>
                 </form>
 
                 <?php if (!$templateOk): ?>
@@ -354,18 +461,20 @@ foreach ($rows as $r) {
 
                 <div class="av-panel">
                     <div class="av-panel-head">
-                        <h3>Students</h3>
-                        <input type="search" class="av-search" id="avSearch" placeholder="Search name, ATC, course, reg ID" autocomplete="off">
+                        <div>
+                            <h3>Abacus &amp; Vedic Maths students</h3>
+                            <p><?= count($rows) ?> result<?= count($rows) === 1 ? '' : 's' ?> with current filters</p>
+                        </div>
                     </div>
                     <?php if (empty($rows)): ?>
-                        <div class="av-empty">No Abacus / Vedic Maths students found<?= $filterAtcId > 0 ? ' for this ATC' : '' ?>.</div>
+                        <div class="av-empty">No Abacus / Vedic Maths students found for these filters.</div>
                     <?php else: ?>
                         <div class="av-row-head">
                             <div>Student</div><div>ATC</div><div>Level</div><div>Share</div><div>Grade</div><div>Score</div><div>Status</div><div>Actions</div>
                         </div>
                         <div id="avScroll">
                         <?php foreach ($rows as $r): ?>
-                            <div class="av-row" data-search="<?= htmlspecialchars(mb_strtolower($r['name'] . ' ' . $r['reg_id'] . ' ' . $r['course'] . ' ' . $r['atc_name'] . ' ' . $r['stream'])) ?>">
+                            <div class="av-row">
                                 <div class="av-stu">
                                     <?php if ($r['photo'] !== ''): ?>
                                         <img class="av-photo" src="<?= htmlspecialchars($r['photo']) ?>" alt="">
@@ -420,6 +529,10 @@ foreach ($rows as $r) {
                                         <input type="hidden" name="save_abacus_grade" value="1">
                                         <input type="hidden" name="admission_id" value="<?= (int)$r['id'] ?>">
                                         <input type="hidden" name="atc_id" value="<?= (int)$filterAtcId ?>">
+                                        <input type="hidden" name="stream" value="<?= htmlspecialchars($filterStream) ?>">
+                                        <input type="hidden" name="share" value="<?= htmlspecialchars($filterShare) ?>">
+                                        <input type="hidden" name="grade_status" value="<?= htmlspecialchars($filterGrade) ?>">
+                                        <input type="hidden" name="q" value="<?= htmlspecialchars($filterQ) ?>">
                                         <button type="submit" class="av-btn" <?= $r['level_ok'] ? '' : 'disabled' ?>>Save grade</button>
                                     </form>
                                     <?php if ($r['complete'] && $templateOk): ?>
@@ -442,20 +555,5 @@ foreach ($rows as $r) {
     </main>
 </div>
 <script src="../assets/js/dashboard.js"></script>
-<script src="../assets/js/list-pager.js"></script>
-<script>
-const avPager = initListPager({
-    rows: '#avScroll .av-row',
-    mount: '#avScroll',
-    label: 'students',
-    match: function (row) {
-        const q = (document.getElementById('avSearch')?.value || '').trim().toLowerCase();
-        return !q || (row.dataset.search || '').indexOf(q) !== -1;
-    }
-});
-document.getElementById('avSearch')?.addEventListener('input', function () {
-    avPager.refresh(true);
-});
-</script>
 </body>
 </html>
