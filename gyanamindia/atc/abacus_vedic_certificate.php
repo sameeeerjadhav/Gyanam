@@ -189,10 +189,11 @@ foreach ($students as $s) {
         <div class="page-content">
             <div class="av-wrap">
                 <div class="av-note">
-                    Exams for Abacus / Vedic Maths are taken <strong>physically at your ATC</strong> (not in the online exam portal).
-                    Enter results under <a href="abacus_vedic_marks.php" style="color:#047857;font-weight:800">Exams → Abacus / Vedic Marks</a>,
-                    then select the student here — level and grade prefill from those results.
-                    You can still adjust level/grade before download. Print date is always today; place is always your ATC city.
+                    <strong>Grade is entered by ATC only</strong> under
+                    <a href="abacus_vedic_marks.php" style="color:#047857;font-weight:800">Exams → Abacus / Vedic Marks</a>
+                    (physical centre exam — not the online portal).
+                    This page only prints the certificate using the saved level and grade.
+                    Print date is always today; place is always your ATC city.
                 </div>
 
                 <?php if (!$templateOk): ?>
@@ -215,13 +216,14 @@ foreach ($students as $s) {
                                             data-name="<?= htmlspecialchars($opt['name']) ?>"
                                             data-course="<?= htmlspecialchars($opt['course']) ?>"
                                             data-stream="<?= htmlspecialchars($opt['stream']) ?>"
-                                            data-level="<?= htmlspecialchars($opt['level_guess']) ?>"
+                                            data-level="<?= htmlspecialchars($opt['has_saved_marks'] ? ($opt['level_guess'] ?? '') : '') ?>"
                                             data-grade="<?= htmlspecialchars($opt['saved_grade']) ?>"
+                                            data-has-marks="<?= !empty($opt['has_saved_marks']) ? '1' : '0' ?>"
                                             data-reg="<?= htmlspecialchars($opt['reg_id']) ?>"
                                             data-honorific="<?= htmlspecialchars($opt['honorific']) ?>"
                                             <?= ($preselectId > 0 && $preselectId === (int)$opt['id']) ? 'selected' : '' ?>
                                         >
-                                            <?= htmlspecialchars($opt['name'] . ' · ' . $opt['course'] . ($opt['reg_id'] !== '' ? ' · ' . $opt['reg_id'] : '') . (!empty($opt['has_saved_marks']) ? ' · marks saved' : '')) ?>
+                                            <?= htmlspecialchars($opt['name'] . ' · ' . $opt['course'] . ($opt['reg_id'] !== '' ? ' · ' . $opt['reg_id'] : '') . (!empty($opt['has_saved_marks']) ? ' · grade saved' : ' · grade pending')) ?>
                                         </option>
                                     <?php endforeach; ?>
                                 </select>
@@ -237,26 +239,22 @@ foreach ($students as $s) {
                             </div>
 
                             <div class="av-field">
-                                <label for="level">Level <span class="req">*</span></label>
-                                <select name="level" id="level" required>
-                                    <option value="">— Select level —</option>
-                                    <?php for ($i = 1; $i <= 8; $i++):
-                                        $ord = abacusCertificateLevelOrdinal($i);
-                                    ?>
-                                        <option value="<?= htmlspecialchars($ord) ?>"><?= htmlspecialchars($ord) ?></option>
-                                    <?php endfor; ?>
-                                </select>
-                                <div class="av-hint">Printed as: completed <em>1st…8th</em> level of Abacus <em>or</em> Vedic Maths</div>
+                                <label for="level_display">Level</label>
+                                <input type="text" id="level_display" readonly placeholder="From Abacus / Vedic Marks">
+                                <input type="hidden" name="level" id="level" value="">
+                                <div class="av-hint">From ATC marks only — change it under Exams → Abacus / Vedic Marks</div>
                             </div>
                             <div class="av-field">
-                                <label for="grade">Grade <span class="req">*</span></label>
-                                <select name="grade" id="grade" required>
-                                    <option value="">— Select grade —</option>
-                                    <?php foreach ($grades as $g): ?>
-                                        <option value="<?= htmlspecialchars($g) ?>"><?= htmlspecialchars($g) ?></option>
-                                    <?php endforeach; ?>
-                                </select>
-                                <div class="grade-key">A++ : 90 &amp; above · A+ : 80–89 · A : 66–79 · B : 55–65 · C : 40–54</div>
+                                <label for="grade_display">Grade</label>
+                                <input type="text" id="grade_display" readonly placeholder="From Abacus / Vedic Marks">
+                                <input type="hidden" name="grade" id="grade" value="">
+                                <div class="grade-key">ATC-only. A++ : 90+ · A+ : 80–89 · A : 66–79 · B : 55–65 · C : 40–54</div>
+                            </div>
+                            <div class="av-field full" id="marksMissing" style="display:none">
+                                <div class="av-warn" style="margin:0">
+                                    No grade saved for this student.
+                                    Enter level and grade under <a href="abacus_vedic_marks.php" style="color:#991b1b;font-weight:800">Exams → Abacus / Vedic Marks</a> first.
+                                </div>
                             </div>
 
                             <div class="av-field">
@@ -303,37 +301,44 @@ foreach ($students as $s) {
 
     const studentSel = document.getElementById('admission_id');
     const levelInp = document.getElementById('level');
-    const gradeSel = document.getElementById('grade');
+    const gradeInp = document.getElementById('grade');
+    const levelDisp = document.getElementById('level_display');
+    const gradeDisp = document.getElementById('grade_display');
     const placeInp = document.getElementById('place');
     const courseDisp = document.getElementById('course_display');
     const streamDisp = document.getElementById('stream_display');
     const preview = document.getElementById('avPreview');
-
-    function toOrdinalLevel(raw) {
-        const s = String(raw || '').trim();
-        const m = s.match(/^([1-8])(?:st|nd|rd|th)?$/i) || s.match(/level\s*([1-8])/i);
-        if (!m) return '';
-        const n = parseInt(m[1], 10);
-        const suf = {1:'st',2:'nd',3:'rd'}[n] || 'th';
-        return n + suf;
-    }
+    const marksMissing = document.getElementById('marksMissing');
+    const btnDownload = document.getElementById('btnDownload');
+    const btnPreview = document.getElementById('btnPreview');
+    const templateOk = <?= $templateOk ? 'true' : 'false' ?>;
 
     function selectedOption() {
         return studentSel.options[studentSel.selectedIndex] || null;
     }
 
+    function setActionsEnabled(ok) {
+        if (btnDownload) btnDownload.disabled = !(templateOk && ok);
+        if (btnPreview) btnPreview.disabled = !(templateOk && ok);
+    }
+
     function refreshPreview() {
         const opt = selectedOption();
         const hasStudent = opt && opt.value;
+        const hasMarks = hasStudent && opt.dataset.hasMarks === '1' && levelInp.value && gradeInp.value;
         let honorific = hasStudent ? (opt.dataset.honorific || 'Miss/Master') : 'Miss/Master';
         if (honorific !== 'Miss' && honorific !== 'Master') honorific = 'Miss/Master';
         const name = hasStudent ? (opt.dataset.name || '') : '';
         document.getElementById('pvName').textContent = hasStudent ? (honorific + ' ' + name) : '—';
         document.getElementById('pvLevel').textContent = levelInp.value.trim() || '—';
         document.getElementById('pvStream').textContent = (hasStudent ? (opt.dataset.stream || 'Abacus') : '—');
-        document.getElementById('pvGrade').textContent = gradeSel.value || '—';
-        document.getElementById('pvPlace').textContent = placeInp.value.trim() || '—';
-        preview.classList.toggle('on', !!hasStudent);
+        document.getElementById('pvGrade').textContent = gradeInp.value || '—';
+        document.getElementById('pvPlace').textContent = (placeInp.value || '').trim() || '—';
+        preview.classList.toggle('on', !!hasStudent && !!hasMarks);
+        if (marksMissing) {
+            marksMissing.style.display = (hasStudent && !hasMarks) ? 'block' : 'none';
+        }
+        setActionsEnabled(!!hasMarks);
     }
 
     studentSel.addEventListener('change', function () {
@@ -342,23 +347,36 @@ foreach ($students as $s) {
             courseDisp.value = '';
             streamDisp.value = '';
             levelInp.value = '';
-            gradeSel.value = '';
+            gradeInp.value = '';
+            levelDisp.value = '';
+            gradeDisp.value = '';
             refreshPreview();
             return;
         }
         courseDisp.value = opt.dataset.course || '';
         streamDisp.value = opt.dataset.stream || '';
-        const guessed = toOrdinalLevel(opt.dataset.level || '');
-        levelInp.value = guessed && Array.from(levelInp.options).some(o => o.value === guessed) ? guessed : '';
-        const savedGrade = opt.dataset.grade || '';
-        gradeSel.value = savedGrade && Array.from(gradeSel.options).some(o => o.value === savedGrade) ? savedGrade : '';
+        const hasMarks = opt.dataset.hasMarks === '1';
+        const level = hasMarks ? (opt.dataset.level || '') : '';
+        const grade = hasMarks ? (opt.dataset.grade || '') : '';
+        levelInp.value = level;
+        gradeInp.value = grade;
+        levelDisp.value = level || '';
+        gradeDisp.value = grade || '';
         refreshPreview();
     });
 
-    levelInp.addEventListener('change', refreshPreview);
-    gradeSel.addEventListener('change', refreshPreview);
+    form.addEventListener('submit', function (e) {
+        if (!levelInp.value || !gradeInp.value) {
+            e.preventDefault();
+            alert('Save the student grade under Exams → Abacus / Vedic Marks first.');
+        }
+    });
 
     document.getElementById('btnPreview').addEventListener('click', function () {
+        if (!levelInp.value || !gradeInp.value) {
+            alert('Save the student grade under Exams → Abacus / Vedic Marks first.');
+            return;
+        }
         if (!form.reportValidity()) return;
         const url = new URL(form.action, window.location.href);
         const data = new FormData(form);
@@ -370,6 +388,7 @@ foreach ($students as $s) {
     if (studentSel.value) {
         studentSel.dispatchEvent(new Event('change'));
     } else {
+        setActionsEnabled(false);
         refreshPreview();
     }
 })();

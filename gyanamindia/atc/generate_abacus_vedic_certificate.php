@@ -2,13 +2,12 @@
 /**
  * ATC — Abacus / Vedic Maths student certificate PDF
  * Uses blank: assets/templates/gyanam_abacus_vedic_student_certificate.pdf
- * Body text matches the official layout in image.png
+ *
+ * Grade and level come ONLY from ATC-saved Abacus / Vedic Marks
+ * (physical centre exam). Request grade/level params are ignored.
  *
  * GET/POST:
  *   admission_id (required)
- *   grade (required) — A++ | A+ | A | B | C
- *   level (required) — e.g. 1, Junior
- *   place (ignored) — always ATC city name on the certificate
  *   preview=1 — inline view instead of download
  */
 require_once __DIR__ . '/../config/db.php';
@@ -16,30 +15,21 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../assets/fpdi/fpdi_autoload.php';
 
-requireLogin(['ATC CENTER', 'Admin']);
+requireLogin(['ATC CENTER']);
 
 $pdo = getDBConnection();
-$role = getUserRole() ?? '';
 $sessionAtcId = (int)($_SESSION['atc_id'] ?? 0);
 
 $admissionId = (int)($_REQUEST['admission_id'] ?? 0);
-$grade = trim((string)($_REQUEST['grade'] ?? ''));
-$level = trim((string)($_REQUEST['level'] ?? ''));
 $preview = isset($_REQUEST['preview']);
 
 if ($admissionId <= 0) {
     http_response_code(400);
     die('Missing admission_id.');
 }
-
-$allowedGrades = abacusVedicCertificateGrades();
-if (!in_array($grade, $allowedGrades, true)) {
-    http_response_code(400);
-    die('Select a valid grade (A++, A+, A, B, or C).');
-}
-if ($level === '') {
-    http_response_code(400);
-    die('Level is required.');
+if ($sessionAtcId <= 0) {
+    http_response_code(403);
+    die('Session error: ATC ID not found.');
 }
 
 $stmt = $pdo->prepare("
@@ -64,7 +54,7 @@ if (!$stu) {
 }
 
 $stuAtcId = (int)($stu['atc_id'] ?? 0);
-if ($role === 'ATC CENTER' && ($sessionAtcId <= 0 || $sessionAtcId !== $stuAtcId)) {
+if ($sessionAtcId !== $stuAtcId) {
     http_response_code(403);
     die('Access denied.');
 }
@@ -72,6 +62,20 @@ if ($role === 'ATC CENTER' && ($sessionAtcId <= 0 || $sessionAtcId !== $stuAtcId
 if (!isAbacusOrVedicCourse($stu['course_type'] ?? null, $stu['course'] ?? null)) {
     http_response_code(400);
     die('This certificate is only for Abacus and Vedic Maths students.');
+}
+
+// Grade / level: ATC Marks only — never from form override or Admin.
+$savedMarks = getAdmissionAbacusMarks($pdo, $admissionId);
+if (!$savedMarks) {
+    http_response_code(400);
+    die('No grade saved for this student. Enter results under Exams → Abacus / Vedic Marks first.');
+}
+$grade = (string)($savedMarks['grade'] ?? '');
+$level = (string)($savedMarks['level'] ?? '');
+$allowedGrades = abacusVedicCertificateGrades();
+if (!in_array($grade, $allowedGrades, true) || $level === '') {
+    http_response_code(400);
+    die('Saved marks are incomplete. Re-save level and grade under Abacus / Vedic Marks.');
 }
 
 $fullName = studentDisplayNameFrom($stu);
@@ -90,12 +94,9 @@ try {
     $courseAbv = strtoupper(preg_replace('/[^A-Za-z0-9]+/', '', substr($courseName, 0, 12)) ?: 'ABACUS');
     $certNo = 'AV-' . $courseAbv . '-' . ($regId !== '' ? $regId : (string)$admissionId) . '-' . date('Ymd');
 
-    // Prefer score saved by ATC from the physical centre exam (Abacus / Vedic Marks).
-    $savedMarks = getAdmissionAbacusMarks($pdo, $admissionId);
-    $recordScore = 0;
-    if ($savedMarks && isset($savedMarks['score']) && $savedMarks['score'] !== null) {
-        $recordScore = (int)$savedMarks['score'];
-    }
+    $recordScore = isset($savedMarks['score']) && $savedMarks['score'] !== null
+        ? (int)$savedMarks['score']
+        : 0;
 
     $verifyUrl = '';
     if (!$preview) {
