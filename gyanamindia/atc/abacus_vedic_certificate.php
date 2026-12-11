@@ -1,8 +1,9 @@
 <?php
 /**
- * ATC — Abacus / Vedic Maths certificates
- * Lists every Abacus / Vedic Maths student at this centre with photo.
- * Level is fixed from the course name; ATC only adds grade, then prints.
+ * ATC — Abacus / Vedic Maths grades
+ * Lists Abacus / Vedic students with photo. Level from course name.
+ * Grade can be saved only after HO share is paid.
+ * Soft-copy preview/download is Admin-only (certificates are dispatched).
  */
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
@@ -18,6 +19,9 @@ if ($atcId <= 0) {
     die('Session error: ATC ID not found.');
 }
 
+ensureSharePaymentSchema($pdo);
+ensureAdmissionAbacusMarksSchema($pdo);
+
 $atcStmt = $pdo->prepare("
     SELECT id, name, atc_code, city, district, taluka, state, center_type
     FROM atc_centers WHERE id = ? LIMIT 1
@@ -26,26 +30,11 @@ $atcStmt->execute([$atcId]);
 $atc = $atcStmt->fetch(PDO::FETCH_ASSOC) ?: [];
 $defaultPlace = trim((string)($atc['city'] ?? ''));
 
-ensureAdmissionAbacusMarksSchema($pdo);
 $grades = abacusVedicCertificateGrades();
-$templateOk = abacusVedicStudentCertificateTemplatePath() !== null;
 $flashOk = '';
 $flashErr = '';
 
-/** Level on certificate = course name only (e.g. Abacus Level-2 → 2nd). */
-function abacusVedicLevelFromCourseName(?string $courseName): string
-{
-    $level = guessAbacusVedicLevelFromCourse($courseName);
-    if ($level !== '') {
-        $level = normalizeAbacusCertificateLevel($level);
-    }
-    if ($level !== '' && preg_match('/^[1-8](st|nd|rd|th)$/i', $level)) {
-        return $level;
-    }
-    return '';
-}
-
-function abacusVedicStudentPhotoUrl(?string $photoRel): string
+function abacusVedicStudentPhotoUrlAtc(?string $photoRel): string
 {
     $photoRel = trim((string)$photoRel);
     if ($photoRel === '') {
@@ -68,7 +57,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade']))
         $flashErr = 'Invalid student.';
     } else {
         $chk = $pdo->prepare("
-            SELECT a.id, a.course, c.course_type
+            SELECT a.id, a.course, a.atc_id, COALESCE(a.ho_share_paid, 0) AS ho_share_paid, c.course_type
             FROM admissions a
             LEFT JOIN courses c ON c.course_name = a.course
             WHERE a.id = ? AND a.atc_id = ? AND a.status = 'Active'
@@ -80,6 +69,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade']))
             $flashErr = 'Student not found for this ATC.';
         } elseif (!isAbacusOrVedicCourse($row['course_type'] ?? null, $row['course'] ?? null)) {
             $flashErr = 'Grade can only be saved for Abacus / Vedic Maths students.';
+        } elseif (!admissionHasHoSharePaid($pdo, $admissionId, $atcId, $row)) {
+            $flashErr = 'HO share is not paid for this student. Pay share first, then add grade.';
         } else {
             $level = abacusVedicLevelFromCourseName($row['course'] ?? '');
             if ($level === '') {
@@ -97,12 +88,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade']))
             )) {
                 $flashErr = 'Could not save. Choose a valid grade (A++–C). Score is optional (0–100).';
             } else {
-                $flashOk = 'Grade saved. You can preview or download the certificate.';
+                $flashOk = 'Grade saved. Head Office will print and dispatch the certificate.';
             }
         }
     }
 }
 
+$paidMap = getHoSharePaidAdmissionIds($pdo, $atcId);
 $students = [];
 try {
     $st = $pdo->prepare("
@@ -110,6 +102,7 @@ try {
             a.id, a.roll_no, a.registration_id,
             a.first_name, a.middle_name, a.last_name, a.gender,
             a.course, a.photo, a.admission_date,
+            COALESCE(a.ho_share_paid, 0) AS ho_share_paid,
             c.course_type
         FROM admissions a
         LEFT JOIN courses c ON c.course_name = a.course
@@ -150,7 +143,8 @@ foreach ($students as $s) {
     }
     $saved = $savedMarksMap[$sid] ?? null;
     $level = abacusVedicLevelFromCourseName($s['course'] ?? '');
-    $photoUrl = abacusVedicStudentPhotoUrl($s['photo'] ?? null);
+    $photoUrl = abacusVedicStudentPhotoUrlAtc($s['photo'] ?? null);
+    $sharePaid = !empty($s['ho_share_paid']) || isset($paidMap[$sid]);
     $initials = '';
     $name = studentDisplayNameFrom($s);
     foreach (preg_split('/\s+/', $name) ?: [] as $part) {
@@ -164,6 +158,7 @@ foreach ($students as $s) {
     if ($initials === '') {
         $initials = '?';
     }
+    $canGrade = $sharePaid && $level !== '';
     $rows[] = [
         'id' => $sid,
         'name' => $name,
@@ -177,12 +172,18 @@ foreach ($students as $s) {
         'score' => $saved['score'] ?? null,
         'complete' => $saved !== null && ($saved['grade'] ?? '') !== '',
         'level_ok' => $level !== '',
+        'share_paid' => $sharePaid,
+        'can_grade' => $canGrade,
     ];
 }
 $savedCount = 0;
+$sharePaidCount = 0;
 foreach ($rows as $r) {
     if (!empty($r['complete'])) {
         $savedCount++;
+    }
+    if (!empty($r['share_paid'])) {
+        $sharePaidCount++;
     }
 }
 ?>
@@ -200,147 +201,98 @@ foreach ($rows as $r) {
     <style>
         .av-page { max-width: 1180px; }
         .av-hero {
-            position: relative; overflow: hidden;
-            border-radius: 18px; padding: 1.25rem 1.35rem 1.3rem;
-            margin-bottom: 1.1rem;
+            border-radius: 18px; padding: 1.25rem 1.35rem 1.3rem; margin-bottom: 1.1rem;
             background:
                 radial-gradient(900px 220px at 0% 0%, rgba(16,185,129,.18), transparent 55%),
-                radial-gradient(700px 200px at 100% 0%, rgba(13,148,136,.14), transparent 50%),
                 linear-gradient(135deg, #064e3b 0%, #0f766e 55%, #115e59 100%);
-            color: #ecfdf5;
-            box-shadow: 0 10px 28px rgba(6,78,59,.18);
+            color: #ecfdf5; box-shadow: 0 10px 28px rgba(6,78,59,.18);
         }
-        .av-hero h3 { margin: 0 0 .35rem; font-size: 1.15rem; font-weight: 800; letter-spacing: -.01em; }
-        .av-hero p { margin: 0; font-size: .86rem; line-height: 1.5; opacity: .92; font-weight: 550; max-width: 52rem; }
+        .av-hero h3 { margin: 0 0 .35rem; font-size: 1.15rem; font-weight: 800; }
+        .av-hero p { margin: 0; font-size: .86rem; line-height: 1.5; opacity: .92; font-weight: 550; max-width: 54rem; }
         .av-hero .av-place {
-            display: inline-flex; align-items: center; gap: .35rem; margin-top: .75rem;
-            background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.18);
-            border-radius: 999px; padding: .28rem .7rem; font-size: .75rem; font-weight: 700;
+            display: inline-flex; margin-top: .75rem; background: rgba(255,255,255,.12);
+            border: 1px solid rgba(255,255,255,.18); border-radius: 999px; padding: .28rem .7rem;
+            font-size: .75rem; font-weight: 700;
         }
-        .av-kpi {
-            display: grid; grid-template-columns: repeat(3, 1fr); gap: .85rem; margin-bottom: 1.1rem;
+        .av-key { margin-top: .65rem; display: flex; flex-wrap: wrap; gap: .4rem; }
+        .av-key span {
+            background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.16);
+            border-radius: 999px; padding: .2rem .55rem; font-size: .68rem; font-weight: 700;
         }
+        .av-kpi { display: grid; grid-template-columns: repeat(4, 1fr); gap: .85rem; margin-bottom: 1.1rem; }
         .av-kpi article {
-            background: #fff; border: 1px solid #e2e8f0; border-radius: 16px;
-            padding: 1rem 1.1rem; box-shadow: 0 1px 2px rgba(15,23,42,.04);
+            background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 1rem 1.1rem;
+            box-shadow: 0 1px 2px rgba(15,23,42,.04);
         }
-        .av-kpi strong {
-            display: block; font-size: 1.55rem; font-weight: 800; color: #0f172a; line-height: 1.1;
-        }
-        .av-kpi span {
-            display: block; margin-top: .3rem; font-size: .7rem; font-weight: 750;
-            letter-spacing: .06em; text-transform: uppercase; color: #64748b;
-        }
-        .av-kpi article:nth-child(2) strong { color: #059669; }
-        .av-kpi article:nth-child(3) strong { color: #d97706; }
-        .av-flash {
-            border-radius: 12px; padding: .8rem 1rem; margin-bottom: 1rem; font-weight: 700; font-size: .88rem;
-        }
+        .av-kpi strong { display: block; font-size: 1.45rem; font-weight: 800; color: #0f172a; }
+        .av-kpi span { display: block; margin-top: .3rem; font-size: .68rem; font-weight: 750; letter-spacing: .05em; text-transform: uppercase; color: #64748b; }
+        .av-flash { border-radius: 12px; padding: .8rem 1rem; margin-bottom: 1rem; font-weight: 700; font-size: .88rem; }
         .av-flash.ok { background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; }
         .av-flash.err { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
-        .av-flash.warn { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; }
-        .av-panel {
-            background: #fff; border: 1px solid #e2e8f0; border-radius: 18px; overflow: hidden;
-            box-shadow: 0 8px 24px rgba(15,23,42,.04);
-        }
+        .av-panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 18px; overflow: hidden; box-shadow: 0 8px 24px rgba(15,23,42,.04); }
         .av-panel-head {
             display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem;
             padding: 1rem 1.15rem; border-bottom: 1px solid #f1f5f9; flex-wrap: wrap;
             background: linear-gradient(180deg, #f8fafc, #fff);
         }
-        .av-panel-head h3 { margin: 0; font-size: 1rem; font-weight: 800; color: #0f172a; }
+        .av-panel-head h3 { margin: 0; font-size: 1rem; font-weight: 800; }
         .av-panel-head p { margin: .25rem 0 0; font-size: .78rem; color: #64748b; font-weight: 600; }
         .av-search-wrap { position: relative; min-width: min(280px, 100%); }
-        .av-search-wrap svg {
-            position: absolute; left: .75rem; top: 50%; transform: translateY(-50%);
-            width: 16px; height: 16px; color: #94a3b8; pointer-events: none;
-        }
+        .av-search-wrap svg { position: absolute; left: .75rem; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: #94a3b8; }
         .av-search {
             width: 100%; height: 40px; border: 1.5px solid #e2e8f0; border-radius: 11px;
-            padding: 0 .85rem 0 2.2rem; font-weight: 600; font-size: .88rem; background: #fff;
+            padding: 0 .85rem 0 2.2rem; font-weight: 600; font-size: .88rem;
         }
         .av-search:focus { outline: none; border-color: #14b8a6; box-shadow: 0 0 0 3px rgba(20,184,166,.15); }
-        .av-list { display: flex; flex-direction: column; gap: 0; }
-        .av-row {
+        .av-row-head, .av-row {
             display: grid;
-            grid-template-columns: minmax(220px, 1.4fr) 88px 120px 88px 110px minmax(220px, 1fr);
-            gap: .85rem; align-items: center;
-            padding: 1rem 1.15rem; border-top: 1px solid #f1f5f9;
-            transition: background .15s ease;
+            grid-template-columns: minmax(220px, 1.5fr) 80px 110px 120px 80px 120px 120px;
+            gap: .75rem; align-items: center; padding: .95rem 1.15rem;
         }
-        .av-row:hover { background: #f8fafc; }
         .av-row-head {
-            display: grid;
-            grid-template-columns: minmax(220px, 1.4fr) 88px 120px 88px 110px minmax(220px, 1fr);
-            gap: .85rem; align-items: center;
-            padding: .65rem 1.15rem; background: #f8fafc; border-bottom: 1px solid #eef2f7;
+            background: #f8fafc; border-bottom: 1px solid #eef2f7;
             font-size: .68rem; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: #64748b;
         }
+        .av-row { border-top: 1px solid #f1f5f9; }
+        .av-row:hover { background: #f8fafc; }
         .av-stu { display: flex; align-items: center; gap: .8rem; min-width: 0; }
-        .av-photo {
-            width: 52px; height: 64px; border-radius: 10px; object-fit: cover; flex-shrink: 0;
-            border: 1.5px solid #e2e8f0; background: #f1f5f9; display: block;
-        }
+        .av-photo { width: 52px; height: 64px; border-radius: 10px; object-fit: cover; border: 1.5px solid #e2e8f0; }
         .av-photo-ph {
-            width: 52px; height: 64px; border-radius: 10px; flex-shrink: 0;
-            display: grid; place-items: center;
-            background: linear-gradient(145deg, #ccfbf1, #99f6e4);
-            color: #0f766e; font-weight: 800; font-size: .85rem;
-            border: 1.5px solid #99f6e4;
+            width: 52px; height: 64px; border-radius: 10px; display: grid; place-items: center;
+            background: linear-gradient(145deg, #ccfbf1, #99f6e4); color: #0f766e; font-weight: 800; border: 1.5px solid #99f6e4;
         }
-        .av-name { font-weight: 800; color: #0f172a; font-size: .92rem; line-height: 1.25; }
-        .av-sub { margin-top: .2rem; font-size: .74rem; color: #64748b; font-weight: 600; line-height: 1.35; word-break: break-word; }
+        .av-name { font-weight: 800; color: #0f172a; font-size: .9rem; }
+        .av-sub { margin-top: .2rem; font-size: .74rem; color: #64748b; font-weight: 600; line-height: 1.35; }
         .av-level {
-            display: inline-flex; align-items: center; justify-content: center;
-            min-width: 52px; height: 34px; padding: 0 .65rem;
-            border-radius: 999px; background: #ecfdf5; color: #047857;
-            border: 1px solid #a7f3d0; font-weight: 800; font-size: .85rem;
+            display: inline-flex; align-items: center; justify-content: center; min-width: 48px; height: 32px;
+            padding: 0 .55rem; border-radius: 999px; background: #ecfdf5; color: #047857;
+            border: 1px solid #a7f3d0; font-weight: 800; font-size: .82rem;
         }
-        .av-level.missing { background: #fff7ed; color: #c2410c; border-color: #fdba74; font-size: .72rem; }
+        .av-level.missing { background: #fff7ed; color: #c2410c; border-color: #fdba74; font-size: .7rem; }
         .av-field select, .av-field input[type=number] {
             width: 100%; height: 38px; border: 1.5px solid #e2e8f0; border-radius: 10px;
-            padding: 0 .65rem; font-weight: 700; background: #fff; font-size: .85rem;
+            padding: 0 .55rem; font-weight: 700; background: #fff; font-size: .85rem;
         }
-        .av-field select:focus, .av-field input[type=number]:focus {
-            outline: none; border-color: #14b8a6; box-shadow: 0 0 0 3px rgba(20,184,166,.14);
-        }
+        .av-field select:disabled, .av-field input:disabled { background: #f8fafc; color: #94a3b8; }
         .av-badge {
-            display: inline-flex; align-items: center; justify-content: center;
-            height: 28px; padding: 0 .65rem; border-radius: 999px; font-size: .72rem; font-weight: 800;
+            display: inline-flex; align-items: center; justify-content: center; height: 28px;
+            padding: 0 .6rem; border-radius: 999px; font-size: .7rem; font-weight: 800;
         }
         .av-badge.ok { background: #d1fae5; color: #065f46; }
         .av-badge.wait { background: #fef3c7; color: #92400e; }
-        .av-actions { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+        .av-badge.lock { background: #fee2e2; color: #991b1b; }
         .av-btn {
             height: 34px; padding: 0 .8rem; border: none; border-radius: 9px;
             background: linear-gradient(135deg, #059669, #0d9488); color: #fff;
             font-weight: 800; cursor: pointer; font-size: .75rem;
-            display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
-            box-shadow: 0 4px 10px rgba(5,150,105,.18);
         }
-        .av-btn.ghost {
-            background: #fff; color: #0f766e; border: 1.5px solid #99f6e4; box-shadow: none;
-        }
-        .av-btn:disabled { opacity: .42; cursor: not-allowed; box-shadow: none; }
-        .av-empty {
-            padding: 2.5rem 1.25rem; text-align: center; color: #64748b; font-weight: 600; line-height: 1.5;
-        }
-        .av-key {
-            margin-top: .65rem; display: flex; flex-wrap: wrap; gap: .4rem;
-        }
-        .av-key span {
-            background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.16);
-            border-radius: 999px; padding: .2rem .55rem; font-size: .68rem; font-weight: 700;
-        }
-        @media (max-width: 980px) {
-            .av-kpi { grid-template-columns: 1fr; }
+        .av-btn:disabled { opacity: .42; cursor: not-allowed; }
+        .av-empty { padding: 2.5rem 1.25rem; text-align: center; color: #64748b; font-weight: 600; }
+        @media (max-width: 1100px) {
+            .av-kpi { grid-template-columns: 1fr 1fr; }
             .av-row-head { display: none; }
-            .av-row {
-                grid-template-columns: 1fr 1fr;
-                gap: .7rem;
-            }
+            .av-row { grid-template-columns: 1fr 1fr; }
             .av-stu { grid-column: 1 / -1; }
-            .av-actions { grid-column: 1 / -1; }
         }
     </style>
 </head>
@@ -355,7 +307,7 @@ foreach ($rows as $r) {
                 </button>
                 <div class="header-greeting">
                     <h2>Abacus / Vedic Certificate</h2>
-                    <p>Student photos · course level locked · ATC grade entry</p>
+                    <p>Add grade after share is paid · certificates are dispatched by HO</p>
                 </div>
             </div>
             <div class="header-right">
@@ -367,31 +319,25 @@ foreach ($rows as $r) {
         <div class="page-content">
             <div class="av-page">
                 <div class="av-hero">
-                    <h3>Physical centre exam certificates</h3>
+                    <h3>Centre exam grades</h3>
                     <p>
-                        All Abacus &amp; Vedic Maths students at this centre are listed below.
-                        Level is taken from the course name (not editable). Add the grade after the centre exam, then preview or download.
-                        Certificate place is always your ATC city.
+                        Add grade only after <strong>HO share is paid</strong> for the student.
+                        Level comes from the course name and cannot be edited.
+                        Soft-copy certificates are printed by Head Office and dispatched to your ATC — preview/download is not available here.
                     </p>
                     <div class="av-place">Place on certificate · <?= htmlspecialchars($defaultPlace !== '' ? $defaultPlace : 'ATC city') ?></div>
                     <div class="av-key">
-                        <span>A++ : 90+</span>
-                        <span>A+ : 80–89</span>
-                        <span>A : 66–79</span>
-                        <span>B : 55–65</span>
-                        <span>C : 40–54</span>
+                        <span>A++ : 90+</span><span>A+ : 80–89</span><span>A : 66–79</span><span>B : 55–65</span><span>C : 40–54</span>
                     </div>
                 </div>
 
                 <div class="av-kpi">
-                    <article><strong><?= count($rows) ?></strong><span>Abacus / Vedic students</span></article>
+                    <article><strong><?= count($rows) ?></strong><span>Students</span></article>
+                    <article><strong><?= $sharePaidCount ?></strong><span>Share paid</span></article>
                     <article><strong><?= $savedCount ?></strong><span>Grade saved</span></article>
                     <article><strong><?= count($rows) - $savedCount ?></strong><span>Grade pending</span></article>
                 </div>
 
-                <?php if (!$templateOk): ?>
-                    <div class="av-flash warn">Certificate template file is missing. Contact Head Office.</div>
-                <?php endif; ?>
                 <?php if ($flashOk !== ''): ?><div class="av-flash ok"><?= htmlspecialchars($flashOk) ?></div><?php endif; ?>
                 <?php if ($flashErr !== ''): ?><div class="av-flash err"><?= htmlspecialchars($flashErr) ?></div><?php endif; ?>
 
@@ -408,79 +354,68 @@ foreach ($rows as $r) {
                     </div>
 
                     <?php if (empty($rows)): ?>
-                        <div class="av-empty">
-                            No active Abacus or Vedic Maths students found for this centre.
-                        </div>
+                        <div class="av-empty">No active Abacus or Vedic Maths students found for this centre.</div>
                     <?php else: ?>
                         <div class="av-row-head">
-                            <div>Student</div>
-                            <div>Level</div>
-                            <div>Grade</div>
-                            <div>Score</div>
-                            <div>Status</div>
-                            <div>Actions</div>
+                            <div>Student</div><div>Level</div><div>Share</div><div>Grade</div><div>Score</div><div>Status</div><div>Action</div>
                         </div>
-                        <div class="av-list" id="avScroll">
+                        <div id="avScroll">
                         <?php foreach ($rows as $r): ?>
                             <div class="av-row" data-search="<?= htmlspecialchars(mb_strtolower($r['name'] . ' ' . $r['reg_id'] . ' ' . $r['course'] . ' ' . $r['stream'])) ?>">
                                 <div class="av-stu">
                                     <?php if ($r['photo'] !== ''): ?>
                                         <img class="av-photo" src="<?= htmlspecialchars($r['photo']) ?>" alt="<?= htmlspecialchars($r['name']) ?>">
                                     <?php else: ?>
-                                        <div class="av-photo-ph" aria-hidden="true"><?= htmlspecialchars($r['initials']) ?></div>
+                                        <div class="av-photo-ph"><?= htmlspecialchars($r['initials']) ?></div>
                                     <?php endif; ?>
                                     <div>
                                         <div class="av-name"><?= htmlspecialchars($r['name']) ?></div>
                                         <div class="av-sub"><?= htmlspecialchars($r['reg_id'] ?: ('#' . $r['id'])) ?> · <?= htmlspecialchars($r['stream']) ?><br><?= htmlspecialchars($r['course']) ?></div>
                                     </div>
                                 </div>
-
                                 <div>
                                     <?php if ($r['level'] !== ''): ?>
-                                        <span class="av-level" title="From course name"><?= htmlspecialchars($r['level']) ?></span>
+                                        <span class="av-level"><?= htmlspecialchars($r['level']) ?></span>
                                     <?php else: ?>
-                                        <span class="av-level missing" title="Course name must include Level-1…8">No level</span>
+                                        <span class="av-level missing">No level</span>
                                     <?php endif; ?>
                                 </div>
-
+                                <div>
+                                    <?php if ($r['share_paid']): ?>
+                                        <span class="av-badge ok">Share paid</span>
+                                    <?php else: ?>
+                                        <span class="av-badge lock">Share unpaid</span>
+                                    <?php endif; ?>
+                                </div>
                                 <div class="av-field">
-                                    <select form="av-<?= (int)$r['id'] ?>" name="grade" required <?= $r['level_ok'] ? '' : 'disabled' ?>>
+                                    <select form="av-<?= (int)$r['id'] ?>" name="grade" required <?= $r['can_grade'] ? '' : 'disabled' ?>>
                                         <option value="">Add grade</option>
                                         <?php foreach ($grades as $g): ?>
                                             <option value="<?= htmlspecialchars($g) ?>" <?= ($r['grade'] === $g) ? 'selected' : '' ?>><?= htmlspecialchars($g) ?></option>
                                         <?php endforeach; ?>
                                     </select>
                                 </div>
-
                                 <div class="av-field">
                                     <input form="av-<?= (int)$r['id'] ?>" type="number" name="score" min="0" max="100"
                                            placeholder="Opt." value="<?= $r['score'] !== null ? (int)$r['score'] : '' ?>"
-                                           <?= $r['level_ok'] ? '' : 'disabled' ?>>
+                                           <?= $r['can_grade'] ? '' : 'disabled' ?>>
                                 </div>
-
                                 <div>
                                     <?php if ($r['complete']): ?>
                                         <span class="av-badge ok">Grade saved</span>
+                                    <?php elseif (!$r['share_paid']): ?>
+                                        <span class="av-badge lock">Pay share</span>
                                     <?php else: ?>
                                         <span class="av-badge wait">Add grade</span>
                                     <?php endif; ?>
                                 </div>
-
-                                <div class="av-actions">
+                                <div>
                                     <form id="av-<?= (int)$r['id'] ?>" method="post">
                                         <input type="hidden" name="save_abacus_grade" value="1">
                                         <input type="hidden" name="admission_id" value="<?= (int)$r['id'] ?>">
-                                        <button type="submit" class="av-btn" <?= $r['level_ok'] ? '' : 'disabled' ?>>Save grade</button>
+                                        <button type="submit" class="av-btn" <?= $r['can_grade'] ? '' : 'disabled' ?>
+                                            title="<?= $r['share_paid'] ? 'Save grade' : 'Pay HO share first' ?>">Save grade</button>
                                     </form>
-                                    <?php if ($r['complete'] && $templateOk): ?>
-                                        <a class="av-btn ghost" target="_blank" rel="noopener"
-                                           href="generate_abacus_vedic_certificate.php?admission_id=<?= (int)$r['id'] ?>&preview=1">Preview</a>
-                                        <a class="av-btn" target="_blank" rel="noopener"
-                                           href="generate_abacus_vedic_certificate.php?admission_id=<?= (int)$r['id'] ?>">Download</a>
-                                    <?php else: ?>
-                                        <button type="button" class="av-btn ghost" disabled>Preview</button>
-                                        <button type="button" class="av-btn" disabled>Download</button>
-                                    <?php endif; ?>
                                 </div>
                             </div>
                         <?php endforeach; ?>

@@ -1,10 +1,9 @@
 <?php
 /**
- * ATC — Abacus / Vedic Maths student certificate PDF
- * Uses blank: assets/templates/gyanam_abacus_vedic_student_certificate.pdf
+ * Admin — Abacus / Vedic Maths student certificate PDF
+ * Printed/dispatched by Head Office; ATC does not download soft copies.
  *
- * Grade and level come ONLY from ATC-saved Abacus / Vedic Marks
- * (physical centre exam). Request grade/level params are ignored.
+ * Grade from saved Abacus marks; level from course name.
  *
  * GET/POST:
  *   admission_id (required)
@@ -15,10 +14,9 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../assets/fpdi/fpdi_autoload.php';
 
-requireLogin(['ATC CENTER']);
+requireLogin(['Admin']);
 
 $pdo = getDBConnection();
-$sessionAtcId = (int)($_SESSION['atc_id'] ?? 0);
 
 $admissionId = (int)($_REQUEST['admission_id'] ?? 0);
 $preview = isset($_REQUEST['preview']);
@@ -26,10 +24,6 @@ $preview = isset($_REQUEST['preview']);
 if ($admissionId <= 0) {
     http_response_code(400);
     die('Missing admission_id.');
-}
-if ($sessionAtcId <= 0) {
-    http_response_code(403);
-    die('Session error: ATC ID not found.');
 }
 
 $stmt = $pdo->prepare("
@@ -41,7 +35,7 @@ $stmt = $pdo->prepare("
         atc.name AS atc_name, atc.city AS atc_city, atc.district AS atc_district,
         atc.taluka AS atc_taluka, atc.state AS atc_state, atc.atc_code
     FROM admissions a
-    LEFT JOIN courses c ON c.course_name = a.course AND c.status = 'Active'
+    LEFT JOIN courses c ON c.course_name = a.course
     LEFT JOIN atc_centers atc ON atc.id = a.atc_id
     WHERE a.id = ?
     LIMIT 1
@@ -54,42 +48,33 @@ if (!$stu) {
 }
 
 $stuAtcId = (int)($stu['atc_id'] ?? 0);
-if ($sessionAtcId !== $stuAtcId) {
-    http_response_code(403);
-    die('Access denied.');
-}
 
 if (!isAbacusOrVedicCourse($stu['course_type'] ?? null, $stu['course'] ?? null)) {
     http_response_code(400);
     die('This certificate is only for Abacus and Vedic Maths students.');
 }
 
-// Grade: ATC-saved only. Level: always from course name (e.g. Abacus Level-2 → 2nd).
 $savedMarks = getAdmissionAbacusMarks($pdo, $admissionId);
 if (!$savedMarks) {
     http_response_code(400);
-    die('No grade saved for this student. Add grade on the Abacus / Vedic Certificate page first.');
+    die('No grade saved for this student. Save grade on Admin → Abacus / Vedic Certificates first.');
 }
 $grade = (string)($savedMarks['grade'] ?? '');
-$level = guessAbacusVedicLevelFromCourse($stu['course'] ?? '');
-if ($level !== '') {
-    $level = normalizeAbacusCertificateLevel($level);
-}
-if ($level === '' || !preg_match('/^[1-8](st|nd|rd|th)$/i', $level)) {
+$level = abacusVedicLevelFromCourseName($stu['course'] ?? '');
+$allowedGrades = abacusVedicCertificateGrades();
+if ($level === '') {
     http_response_code(400);
     die('Could not read level from course name. Course must include Level-1 … Level-8.');
 }
-$allowedGrades = abacusVedicCertificateGrades();
 if (!in_array($grade, $allowedGrades, true)) {
     http_response_code(400);
-    die('Saved grade is incomplete. Re-save grade on the Abacus / Vedic Certificate page.');
+    die('Saved grade is incomplete. Re-save grade first.');
 }
 
 $fullName = studentDisplayNameFrom($stu);
 $honorific = studentCertificateHonorific($stu['gender'] ?? null);
 $stream = abacusVedicStreamLabel($stu['course_type'] ?? null, $stu['course'] ?? null);
 $atcName = trim((string)($stu['atc_name'] ?? 'Gyanam ATC'));
-// Place on the blank is always the ATC city name.
 $place = trim((string)($stu['atc_city'] ?? ''));
 
 try {
@@ -127,7 +112,6 @@ try {
             ]);
             $verifyUrl = (string)($issued['verify_url'] ?? '');
         } catch (Throwable $issueE) {
-            // Still print certificate without a live verify record
             $verifyUrl = rtrim(certificatePublicBaseUrl(), '/') . '/verify_certificate.php?' . http_build_query([
                 'sample'  => '1',
                 'cert_no' => $certNo,

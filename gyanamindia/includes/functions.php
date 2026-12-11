@@ -2770,6 +2770,22 @@ function abacusVedicStreamLabel(?string $courseType, ?string $courseName = null)
     return 'Abacus';
 }
 
+/**
+ * Certificate level from course name only (e.g. Abacus Level-2 → 2nd).
+ * Empty when the course name has no Level-1…8.
+ */
+function abacusVedicLevelFromCourseName(?string $courseName): string
+{
+    $level = guessAbacusVedicLevelFromCourse($courseName);
+    if ($level !== '') {
+        $level = normalizeAbacusCertificateLevel($level);
+    }
+    if ($level !== '' && preg_match('/^[1-8](st|nd|rd|th)$/i', $level)) {
+        return $level;
+    }
+    return '';
+}
+
 /** Guess a level string from a course name (ATC may edit before print). */
 function guessAbacusVedicLevelFromCourse(?string $courseName): string
 {
