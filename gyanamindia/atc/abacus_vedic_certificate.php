@@ -192,7 +192,7 @@ foreach ($rows as $r) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Abacus / Vedic Certificate — ATC | Gyanam India</title>
+    <title>Abacus / Vedic Marks — ATC | Gyanam India</title>
     <?php include __DIR__ . '/../includes/head_fonts.php'; ?>
     <link rel="stylesheet" href="../assets/css/global.css">
     <link rel="stylesheet" href="../assets/css/dashboard.css">
@@ -315,7 +315,7 @@ foreach ($rows as $r) {
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
                 </button>
                 <div class="header-greeting">
-                    <h2>Abacus / Vedic Certificate</h2>
+                    <h2>Abacus / Vedic Marks</h2>
                     <p>Add grade after share is paid · certificates are dispatched by HO</p>
                 </div>
             </div>
