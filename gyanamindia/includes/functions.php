@@ -2969,41 +2969,71 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
         float $y,
         string $style = '',
         array $rgb = [40, 40, 40]
-    ) use ($pdf, $fs): void {
+    ) use ($pdf, $fs): float {
         $pdf->SetTextColor($rgb[0], $rgb[1], $rgb[2]);
         $pdf->SetFont('Helvetica', $style, $fs);
         $pdf->SetXY($x, $y);
-        $pdf->Cell($pdf->GetStringWidth($text) + 1.0, 0, $text, 0, 0, 'L');
+        $w = $pdf->GetStringWidth($text);
+        $pdf->Cell($w + 1.0, 0, $text, 0, 0, 'L');
+        return $w;
     };
 
-    $putInline = static function (array $parts, float $x, float $y) use ($pdf, $fs): void {
-        foreach ($parts as $part) {
-            [$text, $style, $rgb] = $part;
-            $pdf->SetTextColor($rgb[0], $rgb[1], $rgb[2]);
-            $pdf->SetFont('Helvetica', $style, $fs);
-            $pdf->SetXY($x, $y);
-            $w = $pdf->GetStringWidth($text);
-            $pdf->Cell($w + 0.2, 0, $text, 0, 0, 'L');
-            $x += $w;
+    // Thin underline like image.png blank fields (just under the fill value).
+    $underline = static function (float $x1, float $x2, float $textY) use ($pdf, $fs): void {
+        if ($x2 <= $x1 + 2.0) {
+            $x2 = $x1 + 40.0;
         }
+        $y = $textY + ($fs * 0.85);
+        $pdf->SetDrawColor(40, 40, 40);
+        $pdf->SetLineWidth(0.6);
+        $pdf->Line($x1, $y, $x2, $y);
     };
 
     $put('This is to certify that', $left, $yCertify, '', $ink);
-    $put($honorific . '  ' . $fullName, $left, $yName, '', $ink);
-    $putInline([
-        ['has successfully completed ', '', $ink],
-        [$level, '', $ink],
-        [' level of ', '', $ink],
-        ['Abacus / Phonics / Vedic Maths', 'B', $blue],
-    ], $left, $yDone);
-    $putInline([
-        ['training and secured ', '', $ink],
-        [$grade, '', $ink],
-        [' Grade.', '', $ink],
-    ], $left, $yGrade);
+
+    // Miss/Master ____name____  (underline under name, same as image.png)
+    $honW = $put($honorific . '  ', $left, $yName, '', $ink);
+    $nameX = $left + $honW;
+    $pdf->SetFont('Helvetica', '', $fs);
+    $nameW = max($pdf->GetStringWidth($fullName), 148.0);
+    $put($fullName, $nameX, $yName, '', $ink);
+    $underline($nameX, $nameX + $nameW + 8.0, $yName);
+
+    // completed ____ level of Abacus...
+    $prefix1 = 'has successfully completed ';
+    $mid1 = ' level of ';
+    $course = 'Abacus / Phonics / Vedic Maths';
+    $w1 = $put($prefix1, $left, $yDone, '', $ink);
+    $lvlX = $left + $w1;
+    $pdf->SetFont('Helvetica', '', $fs);
+    $lvlW = max($pdf->GetStringWidth($level) + 16.0, 36.0);
+    $put($level, $lvlX, $yDone, '', $ink);
+    $underline($lvlX, $lvlX + $lvlW, $yDone);
+    $xAfterLvl = $lvlX + $lvlW + 2.0;
+    $wMid = $put($mid1, $xAfterLvl, $yDone, '', $ink);
+    $put($course, $xAfterLvl + $wMid, $yDone, 'B', $blue);
+
+    // secured ____ Grade.
+    $prefix2 = 'training and secured ';
+    $suffix2 = ' Grade.';
+    $w2 = $put($prefix2, $left, $yGrade, '', $ink);
+    $grX = $left + $w2;
+    $pdf->SetFont('Helvetica', '', $fs);
+    $grW = max($pdf->GetStringWidth($grade) + 16.0, 40.0);
+    $put($grade, $grX, $yGrade, '', $ink);
+    $underline($grX, $grX + $grW, $yGrade);
+    $put($suffix2, $grX + $grW + 2.0, $yGrade, '', $ink);
+
     if ($atcName !== '') {
-        $put('Gyanam ATC :  ' . $atcName, $left, $yAtc, '', $ink);
+        $atcLabel = 'Gyanam ATC :  ';
+        $aw = $put($atcLabel, $left, $yAtc, '', $ink);
+        $atcX = $left + $aw;
+        $pdf->SetFont('Helvetica', '', $fs);
+        $atcW = max($pdf->GetStringWidth($atcName), 120.0);
+        $put($atcName, $atcX, $yAtc, '', $ink);
+        $underline($atcX, $atcX + $atcW + 8.0, $yAtc);
     }
+
     $put('Date :  ' . $printDate, $left, $yDate, '', $ink);
     $put('Place :  ' . ($place !== '' ? $place : '—'), $left, $yPlace, '', $ink);
 
