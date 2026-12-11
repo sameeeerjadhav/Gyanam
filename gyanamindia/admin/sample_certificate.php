@@ -1,7 +1,7 @@
 <?php
 /**
- * Admin: Sample Certificate — download certificate + marksheet (2-page PDF)
- * for any course, using any student for name/photo/ATC display.
+ * Admin: Sample Certificate — download sample PDF for any course/student.
+ * Abacus / Vedic Maths: certificate only. Other courses: certificate + marksheet.
  */
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
@@ -228,7 +228,7 @@ foreach ($students as $s) {
                 </button>
                 <div class="header-greeting">
                     <h2>Sample Certificate</h2>
-                    <p>Certificate + marksheet in one PDF (2 pages)</p>
+                    <p>Certificate sample PDF (Abacus/Vedic: 1 page; others: cert + marksheet)</p>
                 </div>
             </div>
             <div class="header-right">
@@ -240,8 +240,9 @@ foreach ($students as $s) {
         <div class="page-content">
             <div class="sample-wrap">
                 <div class="sample-note">
-                    Pick any <strong>course</strong> and any <strong>student</strong>. Download a sample pack:
-                    page 1 = course completion certificate, page 2 = statement of marks.
+                    Pick any <strong>course</strong> and any <strong>student</strong>. Download a sample PDF:
+                    course completion certificate (Abacus / Vedic Maths are certificate-only;
+                    other courses also include statement of marks as page 2).
                     Uses a SAMPLE certificate number and does not issue a real certificate.
                 </div>
 

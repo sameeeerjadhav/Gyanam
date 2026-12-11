@@ -276,38 +276,49 @@ try {
 
     $certBytes = $pdfCert->Output('S');
 
-    $marksBytes = outputStatementOfMarksPdf([
-        'student_id'      => $regId,
-        'full_name'       => $fullName,
-        'atc_name'        => $atcNameMarksheet,
-        'course_name'     => $courseName,
-        'course_contents' => $contents,
-        'duration'        => $duration,
-        'month_year'      => $monthYear,
-        'center_code'     => trim((string)($atc['atc_code'] ?? '')) ?: '—',
-        'score'           => $score,
-        'grade'           => $grade,
-        'brand'           => $certBrand,
-        'is_typing'       => $isTyping,
-        'is_it_split'     => $isItSplit && !$isTyping,
-        'exam_40'         => $exam40,
-        'atc_60'          => $atc60,
-        'typing_obtained' => $typingObtained,
-        'wpm'             => $speeds['wpm'],
-        'kph'             => $speeds['kph'],
-        'preview'         => true,
-        'return_string'   => true,
-    ]);
-    if (!is_string($marksBytes) || $marksBytes === '') {
-        throw new RuntimeException('Marksheet PDF could not be built.');
+    // Abacus / Vedic: certificate only. Marksheet builder kept for other brands / future use.
+    $includeMarksheet = ($certBrand !== 'abacus');
+    $pageBytesList = [$certBytes];
+
+    if ($includeMarksheet) {
+        $marksBytes = outputStatementOfMarksPdf([
+            'student_id'      => $regId,
+            'full_name'       => $fullName,
+            'atc_name'        => $atcNameMarksheet,
+            'course_name'     => $courseName,
+            'course_contents' => $contents,
+            'duration'        => $duration,
+            'month_year'      => $monthYear,
+            'center_code'     => trim((string)($atc['atc_code'] ?? '')) ?: '—',
+            'score'           => $score,
+            'grade'           => $grade,
+            'brand'           => $certBrand,
+            'is_typing'       => $isTyping,
+            'is_it_split'     => $isItSplit && !$isTyping,
+            'exam_40'         => $exam40,
+            'atc_60'          => $atc60,
+            'typing_obtained' => $typingObtained,
+            'wpm'             => $speeds['wpm'],
+            'kph'             => $speeds['kph'],
+            'preview'         => true,
+            'return_string'   => true,
+        ]);
+        if (!is_string($marksBytes) || $marksBytes === '') {
+            throw new RuntimeException('Marksheet PDF could not be built.');
+        }
+        $pageBytesList[] = $marksBytes;
     }
 
     $merged = new Fpdi();
-    $merged->SetTitle('Certificate & Marksheet — ' . $fullName);
+    $merged->SetTitle(
+        $includeMarksheet
+            ? ('Certificate & Marksheet — ' . $fullName)
+            : ('Certificate — ' . $fullName)
+    );
     $merged->SetAuthor('Gyanam India Educational Services');
     $merged->SetAutoPageBreak(false);
 
-    foreach ([$certBytes, $marksBytes] as $pageBytes) {
+    foreach ($pageBytesList as $pageBytes) {
         $pageCount = $merged->setSourceFile(StreamReader::createByString($pageBytes));
         for ($i = 1; $i <= $pageCount; $i++) {
             $tpl = $merged->importPage($i);

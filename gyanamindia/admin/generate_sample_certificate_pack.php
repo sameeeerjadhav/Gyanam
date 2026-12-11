@@ -1,7 +1,8 @@
 <?php
 /**
- * Admin-only: Sample pack — course completion certificate + Statement of Marks
- * as a single 2-page PDF (page 1 = certificate, page 2 = marksheet).
+ * Admin-only: Sample pack — course completion certificate (+ Statement of Marks when used).
+ * Abacus / Vedic Maths: certificate only (1 page). Other brands: page 1 = certificate,
+ * page 2 = marksheet. Marksheet builder is kept; it is simply not merged for Abacus/Vedic.
  *
  * Params: course_id, admission_id, score [, issue_date] [, preview=1]
  * Uses the selected course details with the selected student's name/photo/ATC.
@@ -252,37 +253,48 @@ try {
         $certBytes = $pdfCert->Output('S');
     }
 
-    $marksBytes = outputStatementOfMarksPdf([
-        'student_id'      => $regId,
-        'full_name'       => $fullName,
-        'atc_name'        => $atcNameMarksheet,
-        'course_name'     => $courseName,
-        'course_contents' => $contents,
-        'duration'        => $duration,
-        'month_year'      => $monthYear,
-        'center_code'     => trim((string)($atc['atc_code'] ?? '')) ?: '—',
-        'score'           => $score,
-        'grade'           => $grade,
-        'brand'           => $certBrand,
-        'is_typing'       => $isTyping,
-        'is_it_split'     => $isItSplit && !$isTyping,
-        'exam_40'         => $exam40,
-        'atc_60'          => $atc60,
-        'wpm'             => $speeds['wpm'],
-        'kph'             => $speeds['kph'],
-        'preview'         => true,
-        'return_string'   => true,
-    ]);
-    if (!is_string($marksBytes) || $marksBytes === '') {
-        throw new RuntimeException('Marksheet PDF could not be built.');
+    // Abacus / Vedic: certificate only. Marksheet code kept below for other brands / future use.
+    $includeMarksheet = ($certBrand !== 'abacus');
+    $pageBytesList = [$certBytes];
+
+    if ($includeMarksheet) {
+        $marksBytes = outputStatementOfMarksPdf([
+            'student_id'      => $regId,
+            'full_name'       => $fullName,
+            'atc_name'        => $atcNameMarksheet,
+            'course_name'     => $courseName,
+            'course_contents' => $contents,
+            'duration'        => $duration,
+            'month_year'      => $monthYear,
+            'center_code'     => trim((string)($atc['atc_code'] ?? '')) ?: '—',
+            'score'           => $score,
+            'grade'           => $grade,
+            'brand'           => $certBrand,
+            'is_typing'       => $isTyping,
+            'is_it_split'     => $isItSplit && !$isTyping,
+            'exam_40'         => $exam40,
+            'atc_60'          => $atc60,
+            'wpm'             => $speeds['wpm'],
+            'kph'             => $speeds['kph'],
+            'preview'         => true,
+            'return_string'   => true,
+        ]);
+        if (!is_string($marksBytes) || $marksBytes === '') {
+            throw new RuntimeException('Marksheet PDF could not be built.');
+        }
+        $pageBytesList[] = $marksBytes;
     }
 
     $merged = new Fpdi();
-    $merged->SetTitle('Sample Certificate & Marksheet — ' . $courseName);
+    $merged->SetTitle(
+        $includeMarksheet
+            ? ('Sample Certificate & Marksheet — ' . $courseName)
+            : ('Sample Certificate — ' . $courseName)
+    );
     $merged->SetAuthor('Gyanam India Educational Services');
     $merged->SetAutoPageBreak(false);
 
-    foreach ([$certBytes, $marksBytes] as $pageBytes) {
+    foreach ($pageBytesList as $pageBytes) {
         $pageCount = $merged->setSourceFile(StreamReader::createByString($pageBytes));
         for ($i = 1; $i <= $pageCount; $i++) {
             $tpl = $merged->importPage($i);
@@ -295,7 +307,8 @@ try {
 
     $safeCourse = preg_replace('/[^A-Za-z0-9_-]+/', '_', $courseAbv ?: 'Course');
     $safeReg = preg_replace('/[^A-Za-z0-9_-]+/', '_', $regId);
-    $filename = 'Sample_Certificate_Marksheet_' . $safeCourse . '_' . $safeReg . '.pdf';
+    $filename = ($includeMarksheet ? 'Sample_Certificate_Marksheet_' : 'Sample_Certificate_')
+        . $safeCourse . '_' . $safeReg . '.pdf';
 
     if (ob_get_level()) {
         ob_end_clean();

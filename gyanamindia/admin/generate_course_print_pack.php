@@ -1,6 +1,7 @@
 <?php
 /**
- * Course Certificates — one PDF with the completion certificate, then the marksheet.
+ * Course Certificates — one PDF with the completion certificate, then the marksheet
+ * (Abacus / Vedic Maths: certificate only; marksheet include kept but skipped).
  *
  * URL: generate_course_print_pack.php?reg_id=STUDENT_REG&preview=1
  */
@@ -45,17 +46,23 @@ $GLOBALS['GYANAM_CAPTURED_PDF'] = null;
 include __DIR__ . '/generate_course_certificate.php';
 $certBytes = $takePdf();
 
-$GLOBALS['GYANAM_CAPTURED_PDF'] = null;
-include __DIR__ . '/generate_marksheet.php';
-$marksBytes = $takePdf();
+// Brand is set by generate_course_certificate.php (shared include scope).
+$includeMarksheet = (($certBrand ?? '') !== 'abacus');
+$pageBytesList = [$certBytes];
+
+if ($includeMarksheet) {
+    $GLOBALS['GYANAM_CAPTURED_PDF'] = null;
+    include __DIR__ . '/generate_marksheet.php';
+    $pageBytesList[] = $takePdf();
+}
 
 try {
     $merged = new Fpdi();
-    $merged->SetTitle('Certificate and Marksheet');
+    $merged->SetTitle($includeMarksheet ? 'Certificate and Marksheet' : 'Certificate');
     $merged->SetAuthor('Gyanam India Educational Services');
     $merged->SetAutoPageBreak(false);
 
-    foreach ([$certBytes, $marksBytes] as $pageBytes) {
+    foreach ($pageBytesList as $pageBytes) {
         $pageCount = $merged->setSourceFile(StreamReader::createByString($pageBytes));
         for ($i = 1; $i <= $pageCount; $i++) {
             $tpl = $merged->importPage($i);
@@ -67,7 +74,8 @@ try {
     }
 
     $safeReg = preg_replace('/[^A-Za-z0-9_-]+/', '_', $regId);
-    $filename = 'Certificate_Marksheet_' . ($safeReg !== '' ? $safeReg : 'Student') . '.pdf';
+    $filename = ($includeMarksheet ? 'Certificate_Marksheet_' : 'Certificate_')
+        . ($safeReg !== '' ? $safeReg : 'Student') . '.pdf';
 
     if (ob_get_level()) {
         ob_end_clean();
