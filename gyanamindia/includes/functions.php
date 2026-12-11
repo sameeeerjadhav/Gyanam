@@ -2950,7 +2950,7 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
     $left = 92.0;
     $fs = 15.0;
     $pad = 0.40 * $fs;
-    $up = 22.0;
+    $up = 42.0; // body block higher under "Certificate"
     $ink = [40, 40, 40];
     $blue = [25, 70, 160];
 
@@ -3010,8 +3010,8 @@ function buildAbacusVedicLandscapeCertificatePdf(array $data): string
     // Verify QR (same helper as other certificates). Page unit is pt → size in pt (~18mm).
     if ($verifyUrl !== '') {
         try {
-            // Top-right above signature block (page unit = pt)
-            embedCertificateVerifyQr($pdf, $verifyUrl, 752.0, 400.0, 55.0);
+            // Above signature block, shifted left (page unit = pt)
+            embedCertificateVerifyQr($pdf, $verifyUrl, 680.0, 400.0, 55.0);
         } catch (Throwable $e) {
             // Non-fatal
         }
