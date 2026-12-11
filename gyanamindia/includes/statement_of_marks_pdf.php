@@ -153,7 +153,7 @@ function outputStatementOfMarksPdf(array $d): ?string
     $headerGap = 2.5;
     if ($brand === 'abacus') {
         // Full GYANAM kids / Abacus & Vedic Maths Academy header (1024×431)
-        $headerImgW = min(150.0, $tw * 0.78);
+        $headerImgW = min(95.0, $tw * 0.50);
         $headerImgH = $headerImgW * (431.0 / 1024.0);
         $headerImgX = $x + ($tw - $headerImgW) / 2;
         $headerImgPath = $abacusLogoPath;
