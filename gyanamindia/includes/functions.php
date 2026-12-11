@@ -2777,7 +2777,7 @@ function guessAbacusVedicLevelFromCourse(?string $courseName): string
     if ($name === '') {
         return '';
     }
-    if (preg_match('/\blevel\s*([0-9]+)(?:st|nd|rd|th)?\b/i', $name, $m)) {
+    if (preg_match('/\blevel[-\s]*([0-9]+)(?:st|nd|rd|th)?\b/i', $name, $m)) {
         $n = (int)$m[1];
         return ($n >= 1 && $n <= 8) ? abacusCertificateLevelOrdinal($n) : (string)$n;
     }

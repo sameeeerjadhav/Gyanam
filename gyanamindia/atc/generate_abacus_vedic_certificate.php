@@ -64,18 +64,25 @@ if (!isAbacusOrVedicCourse($stu['course_type'] ?? null, $stu['course'] ?? null))
     die('This certificate is only for Abacus and Vedic Maths students.');
 }
 
-// Grade / level: ATC Marks only — never from form override or Admin.
+// Grade: ATC-saved only. Level: always from course name (e.g. Abacus Level-2 → 2nd).
 $savedMarks = getAdmissionAbacusMarks($pdo, $admissionId);
 if (!$savedMarks) {
     http_response_code(400);
-    die('No grade saved for this student. Enter results under Exams → Abacus / Vedic Marks first.');
+    die('No grade saved for this student. Add grade on the Abacus / Vedic Certificate page first.');
 }
 $grade = (string)($savedMarks['grade'] ?? '');
-$level = (string)($savedMarks['level'] ?? '');
-$allowedGrades = abacusVedicCertificateGrades();
-if (!in_array($grade, $allowedGrades, true) || $level === '') {
+$level = guessAbacusVedicLevelFromCourse($stu['course'] ?? '');
+if ($level !== '') {
+    $level = normalizeAbacusCertificateLevel($level);
+}
+if ($level === '' || !preg_match('/^[1-8](st|nd|rd|th)$/i', $level)) {
     http_response_code(400);
-    die('Saved marks are incomplete. Re-save level and grade under Abacus / Vedic Marks.');
+    die('Could not read level from course name. Course must include Level-1 … Level-8.');
+}
+$allowedGrades = abacusVedicCertificateGrades();
+if (!in_array($grade, $allowedGrades, true)) {
+    http_response_code(400);
+    die('Saved grade is incomplete. Re-save grade on the Abacus / Vedic Certificate page.');
 }
 
 $fullName = studentDisplayNameFrom($stu);
