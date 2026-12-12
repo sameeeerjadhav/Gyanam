@@ -53,7 +53,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade']))
     $scoreRaw = trim((string)($_POST['score'] ?? ''));
     $score = $scoreRaw !== '' ? $scoreRaw : null;
 
-    if ($admissionId <= 0) {
+    if (!requireValidCsrf('bool')) {
+        $flashErr = 'Invalid or expired security token. Please refresh and try again.';
+    } elseif ($admissionId <= 0) {
         $flashErr = 'Invalid student.';
     } else {
         $chk = $pdo->prepare("
@@ -585,12 +587,14 @@ foreach ($rows as $r) {
                                         <a class="av-btn warn" href="pay_share.php">Pay share</a>
                                     <?php elseif ($r['step_key'] === 'add_grade'): ?>
                                         <form id="av-<?= (int)$r['id'] ?>" method="post">
+                                            <?= csrfField() ?>
                                             <input type="hidden" name="save_abacus_grade" value="1">
                                             <input type="hidden" name="admission_id" value="<?= (int)$r['id'] ?>">
                                             <button type="submit" class="av-btn" <?= $r['can_grade'] ? '' : 'disabled' ?>>Save grade</button>
                                         </form>
                                     <?php elseif ($r['step_key'] === 'await_dispatch'): ?>
                                         <form id="av-<?= (int)$r['id'] ?>" method="post">
+                                            <?= csrfField() ?>
                                             <input type="hidden" name="save_abacus_grade" value="1">
                                             <input type="hidden" name="admission_id" value="<?= (int)$r['id'] ?>">
                                             <button type="submit" class="av-btn ghost" title="Update saved grade">Update grade</button>

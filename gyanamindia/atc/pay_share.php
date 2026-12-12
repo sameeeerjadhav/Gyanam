@@ -168,7 +168,8 @@ function resolveCourseShareAmount($courseName, $normalizedShareMap, $defaultShar
 // Handle AJAX requests
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     header('Content-Type: application/json');
-    
+    requireValidCsrf('json');
+
     try {
         // ── CREATE RAZORPAY ORDER ────────────────────────────────────
         if ($_POST['action'] === 'create_order') {
@@ -665,11 +666,18 @@ $atcDetails = $stmt->fetch(PDO::FETCH_ASSOC);
     </main>
 </div>
 
+<?= csrfScriptTag() ?>
+<script src="../assets/js/csrf.js"></script>
 <script src="../assets/js/list-pager.js"></script>
 <script>
 const courseShareAmounts = <?= json_encode($courseShareAmounts) ?>;
 const transactionFee = <?= $transactionFee ?>;
 const atcDetails = <?= json_encode($atcDetails) ?>;
+function portalFd() {
+    const fd = (typeof portalFormData === 'function') ? portalFormData() : new FormData();
+    if (typeof gyanamAppendCsrf === 'function') gyanamAppendCsrf(fd);
+    return fd;
+}
 function shareRowMatches(row) {
     const q = (document.getElementById('searchInput')?.value || '').toLowerCase();
     return row.textContent.toLowerCase().includes(q);
@@ -753,7 +761,7 @@ async function proceedToPayment() {
     }
     
     try {
-        const formData = new FormData();
+        const formData = portalFd();
         formData.append('action', 'create_payment');
         formData.append('student_ids', JSON.stringify(selectedStudents));
         
@@ -781,7 +789,7 @@ async function initiateRazorpayPayment(paymentData) {
     let orderId = '';
     let orderAmountPaise = 0;
     try {
-        const fd = new FormData();
+        const fd = portalFd();
         fd.append('action', 'create_order');
         fd.append('payment_id', paymentData.payment_id);
         const orderResp   = await fetch('', { method: 'POST', body: fd });
@@ -834,7 +842,7 @@ async function initiateRazorpayPayment(paymentData) {
                 if (checkoutSettled) return;
                 for (let i = 0; i < 2; i++) {
                     try {
-                        const fd = new FormData();
+                        const fd = portalFd();
                         fd.append('action', 'reconcile_payment');
                         fd.append('payment_id', paymentData.payment_id);
                         const recon = await (await fetch('', { method: 'POST', body: fd })).json();
@@ -874,7 +882,7 @@ async function initiateRazorpayPayment(paymentData) {
 
 async function markPaymentStatus(paymentId, status, reason) {
     try {
-        const fd = new FormData();
+        const fd = portalFd();
         fd.append('action', 'mark_payment_status');
         fd.append('payment_id', paymentId);
         fd.append('status', status);
@@ -892,7 +900,7 @@ async function markPaymentStatus(paymentId, status, reason) {
 // Verify payment with server
 async function verifyPayment(paymentId, razorpayResponse) {
     try {
-        const formData = new FormData();
+        const formData = portalFd();
         formData.append('action',               'verify_payment');
         formData.append('payment_id',            paymentId);
         formData.append('razorpay_payment_id',   razorpayResponse.razorpay_payment_id);
@@ -909,7 +917,7 @@ async function verifyPayment(paymentId, razorpayResponse) {
         }
 
         // Signature/network edge case — ask Razorpay what actually happened
-        const reconFd = new FormData();
+        const reconFd = portalFd();
         reconFd.append('action', 'reconcile_payment');
         reconFd.append('payment_id', paymentId);
         const recon = await (await fetch('', { method: 'POST', body: reconFd })).json();
@@ -922,7 +930,7 @@ async function verifyPayment(paymentId, razorpayResponse) {
     } catch (error) {
         console.error('Error:', error);
         try {
-            const reconFd = new FormData();
+            const reconFd = portalFd();
             reconFd.append('action', 'reconcile_payment');
             reconFd.append('payment_id', paymentId);
             const recon = await (await fetch('', { method: 'POST', body: reconFd })).json();

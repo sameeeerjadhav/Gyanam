@@ -27,7 +27,8 @@ $atcName = $atcNameStmt->fetchColumn() ?: 'Gyanam ATC';
 // Handle AJAX requests
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     header('Content-Type: application/json');
-    
+    requireValidCsrf('json');
+
     try {
         switch ($_POST['action']) {
             case 'get_student':
@@ -889,10 +890,19 @@ foreach ($allStudents as $s):
     <span id="toastMsg"></span>
 </div>
 
+<?= csrfScriptTag() ?>
+<script src="../assets/js/csrf.js"></script>
 <script src="../assets/js/dashboard.js"></script>
 <script src="../assets/js/list-pager.js"></script>
 <script>
 let currentStudent = null;
+function portalFd() {
+    return (typeof portalFormData === 'function') ? portalFormData() : (() => {
+        const fd = new FormData();
+        if (window.GYANAM_CSRF) fd.append('csrf_token', window.GYANAM_CSRF);
+        return fd;
+    })();
+}
 
 /* Toast */
 function showToast(msg, type = 'success') {
@@ -908,7 +918,7 @@ function showToast(msg, type = 'success') {
 
 /* Load student by ID then open collect modal */
 function selectStudentById(id) {
-    const fd = new FormData();
+    const fd = portalFd();
     fd.append('action', 'get_student');
     fd.append('id', id);
     fetch('', { method: 'POST', body: fd })
@@ -1004,7 +1014,7 @@ function loadStudentPaymentHistory(studentId) {
     historyBody.innerHTML = '<div class="cm-history-empty">Loading payment history...</div>';
     historyCount.textContent = '...';
 
-    const fd = new FormData();
+    const fd = portalFd();
     fd.append('action', 'get_payment_history');
     fd.append('student_id', studentId);
 
@@ -1104,7 +1114,7 @@ function collectFees() {
 
     const nextDate = document.getElementById('nextInstallmentDate').value;
     const nextAmt  = document.getElementById('installmentAmt').value;
-    const fd = new FormData();
+    const fd = portalFd();
     fd.append('action', 'record_payment');
     fd.append('student_id', studentId);
     fd.append('amount', amount);

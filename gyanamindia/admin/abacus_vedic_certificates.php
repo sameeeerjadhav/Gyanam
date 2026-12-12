@@ -86,7 +86,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade']))
     $scoreRaw = trim((string)($_POST['score'] ?? ''));
     $score = $scoreRaw !== '' ? $scoreRaw : null;
 
-    if ($admissionId <= 0) {
+    if (!requireValidCsrf('bool')) {
+        $flashErr = 'Invalid or expired security token. Please refresh and try again.';
+    } elseif ($admissionId <= 0) {
         $flashErr = 'Invalid student.';
     } else {
         $chk = $pdo->prepare("
@@ -546,6 +548,7 @@ $filterQs = http_build_query(array_filter([
                                 </div>
                                 <div class="av-actions">
                                     <form id="av-<?= (int)$r['id'] ?>" method="post">
+                                        <?= csrfField() ?>
                                         <input type="hidden" name="save_abacus_grade" value="1">
                                         <input type="hidden" name="admission_id" value="<?= (int)$r['id'] ?>">
                                         <input type="hidden" name="atc_id" value="<?= (int)$filterAtcId ?>">

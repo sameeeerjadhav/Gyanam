@@ -20,6 +20,7 @@ if (!$stuId || !$atcId) { header('Location: fees.php'); exit; }
 // ── AJAX: Record payment ──────────────────────────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     header('Content-Type: application/json');
+    requireValidCsrf('json');
 
     if ($_POST['action'] === 'record_payment') {
         try {
@@ -548,6 +549,8 @@ function e($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); }
 <!-- Toast -->
 <div id="cfToast" style="background:#111827;color:#fff;padding:.875rem 1.25rem;border-radius:14px;font-size:.875rem;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.18);max-width:380px;display:flex;align-items:center;gap:.5rem;"></div>
 
+<?= csrfScriptTag() ?>
+<script src="../assets/js/csrf.js"></script>
 <script src="../assets/js/dashboard.js"></script>
 <script>
 const MAX_BALANCE = <?= $balance ?>;
@@ -612,7 +615,8 @@ function collectFees() {
     btn.disabled = true;
     btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:18px;height:18px;animation:spin .7s linear infinite"><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg> Processing…';
 
-    const fd = new FormData();
+    const fd = (typeof portalFormData === 'function') ? portalFormData() : new FormData();
+    if (typeof gyanamAppendCsrf === 'function') gyanamAppendCsrf(fd);
     fd.append('action', 'record_payment');
     fd.append('student_id', studentId);
     fd.append('amount', amount);

@@ -196,6 +196,53 @@ function validateCSRFToken(string $token): bool {
     return isset($_SESSION['csrf_token']) && hash_equals($_SESSION['csrf_token'], $token);
 }
 
+/** Hidden input for HTML forms. */
+function csrfField(): string
+{
+    return '<input type="hidden" name="csrf_token" value="'
+        . htmlspecialchars(generateCSRFToken(), ENT_QUOTES, 'UTF-8')
+        . '">';
+}
+
+/** Inline script that exposes the session CSRF token to page JS (window.GYANAM_CSRF). */
+function csrfScriptTag(): string
+{
+    return '<script>window.GYANAM_CSRF=' . json_encode(generateCSRFToken(), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ';</script>';
+}
+
+/** Read CSRF token from POST body or X-CSRF-Token header. */
+function csrfTokenFromRequest(): string
+{
+    $token = (string)($_POST['csrf_token'] ?? '');
+    if ($token === '') {
+        $token = (string)($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
+    }
+    return $token;
+}
+
+/**
+ * Require a valid CSRF token on state-changing requests.
+ * mode=json → 403 JSON and exit; mode=bool → return false without exiting.
+ */
+function requireValidCsrf(string $mode = 'json'): bool
+{
+    if (validateCSRFToken(csrfTokenFromRequest())) {
+        return true;
+    }
+    if ($mode === 'bool') {
+        return false;
+    }
+    if (!headers_sent()) {
+        header('Content-Type: application/json; charset=utf-8');
+        http_response_code(403);
+    }
+    echo json_encode([
+        'success' => false,
+        'message' => 'Invalid or expired security token. Please refresh the page and try again.',
+    ]);
+    exit;
+}
+
 /**
  * Rate-limit login attempts (IP + username file lock, plus session backup).
  * Lockout: 5 failures → 15 minutes.

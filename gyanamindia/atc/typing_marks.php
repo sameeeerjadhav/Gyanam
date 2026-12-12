@@ -26,7 +26,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_typing_marks']))
         $key = (string)$p['key'];
         $raw[$key] = $_POST['marks'][$key] ?? '';
     }
-    if ($admissionId <= 0) {
+    if (!requireValidCsrf('bool')) {
+        $flashErr = 'Invalid or expired security token. Please refresh and try again.';
+    } elseif ($admissionId <= 0) {
         $flashErr = 'Invalid student.';
     } else {
         $chk = $pdo->prepare("
@@ -271,6 +273,7 @@ foreach ($students as $s) {
                             <td class="tm-total"><?= $r['complete'] ? ((int)$r['total'] . ' · ' . htmlspecialchars((string)$r['grade'])) : '—' ?></td>
                             <td>
                                 <form id="tm-<?= (int)$r['id'] ?>" method="post">
+                                    <?= csrfField() ?>
                                     <input type="hidden" name="save_typing_marks" value="1">
                                     <input type="hidden" name="admission_id" value="<?= (int)$r['id'] ?>">
                                     <button type="submit" class="tm-btn">Save</button>

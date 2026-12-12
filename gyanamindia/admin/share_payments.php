@@ -15,6 +15,7 @@ $userName = sanitize(getUserName());
 // --- AJAX for fetching students ---
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'get_payment_students') {
     header('Content-Type: application/json');
+    requireValidCsrf('json');
     try {
         $paymentId = (int)$_POST['payment_id'];
         $stmt = $pdo->prepare("SELECT student_ids FROM share_payments WHERE id = ?");
@@ -59,6 +60,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 // Sync Cancelled/Failed/Pending payment against Razorpay (admin recovery)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'reconcile_razorpay') {
     header('Content-Type: application/json');
+    requireValidCsrf('json');
     try {
         ensureSharePaymentSchema($pdo);
         $paymentId = (int)($_POST['payment_id'] ?? 0);
@@ -86,6 +88,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 // Link a Razorpay pay_xxx id (from Dashboard / PhonePe may show via Razorpay) to local share payment
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'link_razorpay_payment') {
     header('Content-Type: application/json');
+    requireValidCsrf('json');
     try {
         ensureSharePaymentSchema($pdo);
         $rzpId = trim((string)($_POST['razorpay_payment_id'] ?? ''));
@@ -101,6 +104,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 // Scan recent Razorpay captures and complete matching portal rows
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'heal_razorpay_payments') {
     header('Content-Type: application/json');
+    requireValidCsrf('json');
     try {
         ensureSharePaymentSchema($pdo);
         $result = healRecentSharePaymentsFromRazorpay($pdo, null, 20);
@@ -1641,9 +1645,16 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
     </div>
 </div>
 
+<?= csrfScriptTag() ?>
+<script src="../assets/js/csrf.js"></script>
 <script src="../assets/js/dashboard.js"></script>
 <script>
 const transactions = <?= json_encode($transactions) ?>;
+function portalFd() {
+    const fd = (typeof portalFormData === 'function') ? portalFormData() : new FormData();
+    if (typeof gyanamAppendCsrf === 'function') gyanamAppendCsrf(fd);
+    return fd;
+}
 
 function exportToExcel() {
     alert('Export functionality will download the payment summary as Excel.\n\nThis feature requires backend implementation.');
@@ -1673,10 +1684,12 @@ function viewTransactionDetails(txnId) {
     document.getElementById('transactionModal').classList.add('active');
 
     // Fetch actual student details
+    const stuFd = portalFd();
+    stuFd.append('action', 'get_payment_students');
+    stuFd.append('payment_id', String(txnId));
     fetch('share_payments.php', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: 'action=get_payment_students&payment_id=' + txnId
+        body: stuFd
     })
     .then(r => r.json())
     .then(res => {
@@ -1776,7 +1789,7 @@ async function reconcileRazorpayPayment(paymentId, btn) {
     const prev = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '…'; }
     try {
-        const fd = new FormData();
+        const fd = portalFd();
         fd.append('action', 'reconcile_razorpay');
         fd.append('payment_id', paymentId);
         const res = await (await fetch('share_payments.php', { method: 'POST', body: fd })).json();
@@ -1794,7 +1807,7 @@ async function linkRazorpayPaymentId() {
     const local = (document.getElementById('link-local-pay-id')?.value || '').trim();
     if (!rzp) { alert('Paste Razorpay payment id (pay_…)'); return; }
     try {
-        const fd = new FormData();
+        const fd = portalFd();
         fd.append('action', 'link_razorpay_payment');
         fd.append('razorpay_payment_id', rzp);
         if (local) fd.append('local_payment_id', local);
@@ -1809,7 +1822,7 @@ async function linkRazorpayPaymentId() {
 async function healAllRazorpay() {
     if (!confirm('Scan recent Razorpay captures and mark matching share payments as Completed?')) return;
     try {
-        const fd = new FormData();
+        const fd = portalFd();
         fd.append('action', 'heal_razorpay_payments');
         const res = await (await fetch('share_payments.php', { method: 'POST', body: fd })).json();
         alert(res.message || 'Done');

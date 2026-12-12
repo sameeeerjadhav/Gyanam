@@ -19,6 +19,10 @@ $selAtcId = (int)($_GET['atc_id'] ?? $_POST['atc_id'] ?? 0);
 
 // ── Record cash / offline payment ───────────────────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['record_cash_share'])) {
+    if (!requireValidCsrf('bool')) {
+        $msg = 'Invalid or expired security token. Please refresh and try again.';
+        $msgType = 'error';
+    } else {
     $selAtcId = (int)($_POST['atc_id'] ?? 0);
     $studentIds = array_map('intval', $_POST['student_ids'] ?? []);
     $mode = trim((string)($_POST['payment_mode'] ?? 'Cash'));
@@ -35,6 +39,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['record_cash_share']))
     if ($result['success'] && !empty($result['payment_id'])) {
         header('Location: share_receipts.php?highlight=' . (int)$result['payment_id']);
         exit;
+    }
     }
 }
 
@@ -180,6 +185,7 @@ if ($selAtcId > 0) {
 
         <?php if ($selAtcId > 0): ?>
         <form method="post" id="cashShareForm">
+            <?= csrfField() ?>
             <input type="hidden" name="atc_id" value="<?= $selAtcId ?>">
             <input type="hidden" name="record_cash_share" value="1">
 

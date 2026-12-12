@@ -12,6 +12,10 @@ $msgType = '';
 
 // ── Handle POST: record new payment ────────────────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['record_payment'])) {
+    if (!requireValidCsrf('bool')) {
+        $msg = 'Invalid or expired security token. Please refresh and try again.';
+        $msgType = 'error';
+    } else {
     $dlcId      = (int)($_POST['dlc_id'] ?? 0);
     $amount     = (float)($_POST['amount'] ?? 0);
     $payDate    = $_POST['payment_date'] ?? '';
@@ -47,6 +51,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['record_payment'])) {
     } else {
         $msg = 'Please fill all required fields (DLC, Amount, Date).';
         $msgType = 'error';
+    }
     }
 }
 
@@ -489,6 +494,7 @@ $grandTotal       = array_sum(array_column($dlcs, 'total_paid'));
     </div>
     <div class="modal-body">
       <form method="POST" enctype="multipart/form-data">
+        <?= csrfField() ?>
         <input type="hidden" name="record_payment" value="1">
         <input type="hidden" name="dlc_id" id="payDlcId">
         <div class="form-grid">

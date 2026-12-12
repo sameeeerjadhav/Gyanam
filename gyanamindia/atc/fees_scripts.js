@@ -3,6 +3,13 @@
  * Gyanam India Educational Services
  */
 
+function portalFd() {
+    const fd = (typeof portalFormData === 'function') ? portalFormData() : new FormData();
+    if (typeof gyanamAppendCsrf === 'function') gyanamAppendCsrf(fd);
+    else if (window.GYANAM_CSRF) fd.append('csrf_token', window.GYANAM_CSRF);
+    return fd;
+}
+
 let currentStudentId = null;
 let currentStudentData = null;
 
@@ -12,7 +19,7 @@ async function viewStudentDetails(id) {
     currentStudentId = id;
 
     try {
-        const formData = new FormData();
+        const formData = portalFd();
         formData.append('action', 'get_student');
         formData.append('id', id);
 
@@ -34,7 +41,7 @@ async function viewStudentDetails(id) {
             const paidPercentage = netPayable > 0 ? Math.round((feesPaid / netPayable) * 100) : 0;
 
             // Get payment history
-            const historyFormData = new FormData();
+            const historyFormData = portalFd();
             historyFormData.append('action', 'get_payment_history');
             historyFormData.append('student_id', id);
 
@@ -43,7 +50,7 @@ async function viewStudentDetails(id) {
             const payments = historyResult.success ? historyResult.data : [];
 
             // Get remarks history
-            const remarksFormData = new FormData();
+            const remarksFormData = portalFd();
             remarksFormData.append('action', 'get_remarks_history');
             remarksFormData.append('student_id', id);
 
@@ -258,7 +265,7 @@ async function recordPayment(id) {
     currentStudentId = id;
 
     try {
-        const formData = new FormData();
+        const formData = portalFd();
         formData.append('action', 'get_student');
         formData.append('id', id);
 
@@ -398,7 +405,7 @@ async function deletePayment(paymentId) {
     }
 
     try {
-        const formData = new FormData();
+        const formData = portalFd();
         formData.append('action', 'delete_payment');
         formData.append('payment_id', paymentId);
 
@@ -462,7 +469,7 @@ document.addEventListener('DOMContentLoaded', function () {
             document.getElementById('paymentSubmitBtnText').textContent = 'Processing...';
 
             try {
-                const formData = new FormData(this);
+                const formData = portalFd(); if (this instanceof HTMLFormElement) { new FormData(this).forEach((v,k)=>formData.append(k,v)); }
                 const response = await fetch('', { method: 'POST', body: formData });
                 const result = await response.json();
 
@@ -496,7 +503,7 @@ document.addEventListener('DOMContentLoaded', function () {
             document.getElementById('updateFeesSubmitBtnText').textContent = 'Updating...';
 
             try {
-                const formData = new FormData(this);
+                const formData = portalFd(); if (this instanceof HTMLFormElement) { new FormData(this).forEach((v,k)=>formData.append(k,v)); }
                 const response = await fetch('', { method: 'POST', body: formData });
                 const result = await response.json();
 
@@ -530,7 +537,7 @@ document.addEventListener('DOMContentLoaded', function () {
             document.getElementById('addRemarkSubmitBtnText').textContent = 'Adding...';
 
             try {
-                const formData = new FormData(this);
+                const formData = portalFd(); if (this instanceof HTMLFormElement) { new FormData(this).forEach((v,k)=>formData.append(k,v)); }
                 const response = await fetch('', { method: 'POST', body: formData });
                 const result = await response.json();
 

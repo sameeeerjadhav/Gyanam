@@ -23,6 +23,7 @@ ensureAdmissionAtcMarksSchema($pdo);
 // ── AJAX: save IT marks (Exam /40 + Internal /60) ────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_save_atc_marks'])) {
     header('Content-Type: application/json');
+    requireValidCsrf('json');
     $admissionId = (int)($_POST['admission_id'] ?? 0);
     $marks = (int)($_POST['atc_marks'] ?? -1);
     $examMarks = isset($_POST['exam_marks']) ? (int)$_POST['exam_marks'] : -1;
@@ -1033,6 +1034,8 @@ $totalAttempts  = array_sum(array_column($grouped, 'total_attempts'));
 </main>
 </div>
 
+<?= csrfScriptTag() ?>
+<script src="../assets/js/csrf.js"></script>
 <script src="../assets/js/dashboard.js"></script>
 <script>
 function saveInternalMarks(e, admissionId) {
@@ -1053,7 +1056,8 @@ function saveInternalMarks(e, admissionId) {
         if (msg) { msg.style.color = '#b91c1c'; msg.textContent = 'Internal: enter 0–60'; }
         return false;
     }
-    const fd = new FormData();
+    const fd = (typeof portalFormData === 'function') ? portalFormData() : new FormData();
+    if (typeof gyanamAppendCsrf === 'function') gyanamAppendCsrf(fd);
     fd.append('ajax_save_atc_marks', '1');
     fd.append('admission_id', String(admissionId));
     fd.append('atc_marks', String(marks));

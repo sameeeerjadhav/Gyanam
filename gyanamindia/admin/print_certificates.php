@@ -31,7 +31,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_atc_marks'])) {
     $admissionId = (int)($_POST['admission_id'] ?? 0);
     $marks = (int)($_POST['atc_marks'] ?? -1);
     $returnQs = trim((string)($_POST['return_qs'] ?? ''));
-    if ($admissionId <= 0) {
+    if (!requireValidCsrf('bool')) {
+        $flashErr = 'Invalid or expired security token. Please refresh and try again.';
+    } elseif ($admissionId <= 0) {
         $flashErr = 'Invalid student.';
     } elseif ($marks < 0 || $marks > 60) {
         $flashErr = 'ATC marks must be between 0 and 60.';
@@ -562,6 +564,7 @@ $returnQs = http_build_query(array_filter([
                     <td>
                         <?php if (!empty($s['is_it'])): ?>
                         <form method="post" class="im-inline">
+                            <?= csrfField() ?>
                             <input type="hidden" name="save_atc_marks" value="1">
                             <input type="hidden" name="admission_id" value="<?= (int)$s['id'] ?>">
                             <input type="hidden" name="return_qs" value="<?= htmlspecialchars($returnQs) ?>">
