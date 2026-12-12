@@ -256,17 +256,6 @@
     box-shadow: none;
 }
 
-/* Decorative top accent on the form side */
-.login-right::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 4px;
-    background: linear-gradient(90deg, #6366f1, #3b82f6, #10b981);
-}
-
 .form-container {
     width: 100%;
     max-width: 420px;
