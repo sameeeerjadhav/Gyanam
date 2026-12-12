@@ -544,7 +544,7 @@ $docSections['certificates_pdf']['items'][] = [
 $docSections['certificates_pdf']['items'][] = [
     'name'        => 'Statement of Marks (Marksheet)',
     'desc'        => 'MCCE-style grid with GIIT / Gyanam branding. IT & Abacus use overall marks; typing courses use the detailed particulars table. Dummy marks for layout review.',
-    'live'        => 'admin/print_certificates.php · atc/exam_results.php · atc/completion_certificate.php',
+    'live'        => 'admin/print_certificates.php · atc/student_marks.php · atc/completion_certificate.php',
     'preview_url' => $marksPreviewUrl,
     'preview_note'=> $tryReg !== ''
         ? 'Dummy marks on the selected student/ATC. Open full preview for A4.'

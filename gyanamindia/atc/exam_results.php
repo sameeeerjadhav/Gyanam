@@ -1,6 +1,6 @@
 <?php
 /**
- * ATC Exam Results was removed. Results live on Student Marks.
+ * Legacy URL — ATC exam results live on IT Marks.
  */
 require_once __DIR__ . '/../includes/auth.php';
 requireLogin(['ATC CENTER']);
