@@ -282,16 +282,29 @@ if ($isSample && $forceBrand === 'abacus') {
 }
 $courseAbv = strtoupper(preg_replace('/[^A-Z0-9]/i', '', substr($courseName, 0, 6)));
 $preview = isset($_GET['preview']);
+$admissionIdForIssue = (int)($student['id'] ?? 0);
+$existingIssuance = (!$isSample && $admissionIdForIssue > 0)
+    ? findCertificateIssuance($pdo, $admissionIdForIssue, $certBrand === 'abacus' ? 'abacus' : 'it')
+    : null;
+$reuseCertNo = '';
+if ($existingIssuance) {
+    $prevNo = trim((string)($existingIssuance['cert_no'] ?? ''));
+    if ($prevNo !== '' && !str_starts_with($prevNo, 'PENDING-') && certificateLifecycleRank($existingIssuance['lifecycle_status'] ?? '') >= 3) {
+        $reuseCertNo = $prevNo;
+    }
+}
 $certNo = $isSample
     ? ('SAMPLE-' . strtoupper($certBrand) . '-' . date('Ymd'))
-    : buildCourseCertificateNumber(
-        $pdo,
-        $certBrand,
-        $regId,
-        $courseName,
-        $issueYear,
-        !$preview
-    );
+    : ($reuseCertNo !== ''
+        ? $reuseCertNo
+        : buildCourseCertificateNumber(
+            $pdo,
+            $certBrand,
+            $regId,
+            $courseName,
+            $issueYear,
+            !$preview
+        ));
 
 // ── Template (GIIT for IT courses, Gyanam Abacus for Abacus/Vedic) ───────────
 $template = courseCertificateTemplateBackground($certBrand);
@@ -346,8 +359,7 @@ try {
         }
     }
 
-    // QR on both preview and download (black modules only — no white card)
-    // Sample QA previews skip issuing a real certificate record.
+    // Preview/sample: sample verify URL only. Final download: mark printed + real QR.
     if (!$isSample) {
         try {
             $issued = issueCertificateRecord($pdo, [
@@ -361,13 +373,17 @@ try {
                 'grade' => $grade,
                 'duration' => $duration,
                 'issue_date' => $examDate ?: date('Y-m-d'),
-                'brand' => $certBrand,
+                'brand' => $certBrand === 'abacus' ? 'abacus' : 'it',
                 'photo_path' => trim((string)($student['photo'] ?? '')),
-                'admission_id' => (int)($student['id'] ?? 0) ?: null,
+                'admission_id' => $admissionIdForIssue ?: null,
                 'issued_by_atc_id' => $sessionAtcId ?: (int)($student['atc_id'] ?? 0) ?: null,
                 'source' => 'exam',
+                'preview' => $preview,
+                'printed_by_user_id' => (int)($_SESSION['user_id'] ?? 0) ?: null,
             ]);
-            embedCertificateVerifyQr($pdf, $issued['verify_url'], $L['qr_x'], $L['qr_y'], $L['qr_size']);
+            if (!empty($issued['verify_url'])) {
+                embedCertificateVerifyQr($pdf, $issued['verify_url'], $L['qr_x'], $L['qr_y'], $L['qr_size']);
+            }
         } catch (\Throwable $qrE) {
             // Non-fatal: certificate still prints without QR
         }

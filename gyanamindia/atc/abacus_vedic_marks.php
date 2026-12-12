@@ -90,6 +90,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade']))
             )) {
                 $flashErr = 'Could not save. Choose a valid grade (A++–C). Score is optional (0–100).';
             } else {
+                ensureCertificateIssuance($pdo, $admissionId, 'abacus', [
+                    'course' => (string)($row['course'] ?? ''),
+                    'grade' => $grade,
+                    'score' => $score !== null ? (int)$score : 0,
+                    'issued_by_atc_id' => $atcId,
+                    'print_ready' => true,
+                    'source' => 'abacus_vedic',
+                ]);
                 $flashOk = 'Grade saved. Head Office will print and dispatch the certificate.';
             }
         }

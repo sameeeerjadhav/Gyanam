@@ -208,36 +208,33 @@ foreach ($students as &$s) {
 }
 unset($s);
 
-// Already-issued certificate map — only for students on this page
-$issuedRegIds = [];
-try {
-    if (function_exists('ensureIssuedCertificatesTable')) {
-        ensureIssuedCertificatesTable($pdo);
-    }
-    $pageIds = array_values(array_filter(array_map(static fn($s) => (int)$s['id'], $students)));
-    if ($pageIds !== []) {
-        $ph = implode(',', array_fill(0, count($pageIds), '?'));
-        $icStmt = $pdo->prepare("SELECT reg_id, admission_id FROM issued_certificates WHERE admission_id IN ($ph)");
-        $icStmt->execute($pageIds);
-        foreach ($icStmt->fetchAll(PDO::FETCH_ASSOC) as $ic) {
-            if (!empty($ic['reg_id'])) {
-                $issuedRegIds[trim((string)$ic['reg_id'])] = true;
-            }
-            if (!empty($ic['admission_id'])) {
-                $issuedRegIds['AID:' . (int)$ic['admission_id']] = true;
-            }
-        }
-    }
-} catch (Exception $e) {}
+// Shared issuance lifecycle map (Graded → print-ready → printed → dispatched)
+$pageIds = array_values(array_filter(array_map(static fn($s) => (int)$s['id'], $students)));
+$issuanceMap = getCertificateIssuanceMap($pdo, $pageIds);
 
 foreach ($students as &$s) {
-    $regId = $s['registration_id'] ?: ('GYANAM' . $s['id']);
-    $s['cert_issued'] = isset($issuedRegIds[$regId]) || isset($issuedRegIds['AID:' . (int)$s['id']]);
+    $aid = (int)$s['id'];
+    $brandKey = !empty($s['is_it']) || !empty($s['is_typing']) ? 'it' : 'it';
+    $iss = $issuanceMap[$aid][$brandKey] ?? ($issuanceMap[$aid]['abacus'] ?? null);
+    $status = $iss['lifecycle_status'] ?? '';
+    if ($status === '' && !empty($s['print_ready'])) {
+        $status = 'print_ready';
+    } elseif ($status === '' && !empty($s['exam_passed'])) {
+        $status = 'graded';
+    }
+    $s['lifecycle_status'] = $status;
+    $s['lifecycle_label'] = certificateLifecycleLabel($status !== '' ? $status : null);
+    $s['cert_no'] = ($iss && !str_starts_with((string)($iss['cert_no'] ?? ''), 'PENDING-'))
+        ? trim((string)$iss['cert_no'])
+        : '';
+    $rank = certificateLifecycleRank($status);
+    $s['cert_issued'] = $rank >= 3; // printed or dispatched
+    $s['cert_dispatched'] = $rank >= 4;
 }
 unset($s);
 
 if ($filterMode === 'print_pending') {
-    // Prefer exam-passed & not issued; IT also needs ATC marks (applied on current page)
+    // Print-ready and not yet printed/dispatched
     $students = array_values(array_filter($students, function ($s) use ($integrationReady) {
         if (!empty($s['cert_issued'])) {
             return false;
@@ -588,16 +585,22 @@ $returnQs = http_build_query(array_filter([
                     </td>
 
                     <td>
-                        <?php if (!$integrationReady): ?>
+                        <?php
+                        $life = (string)($s['lifecycle_status'] ?? '');
+                        if ($life === 'dispatched'): ?>
+                        <span class="status-badge badge-pass"><span class="status-dot"></span>Dispatched</span>
+                        <?php elseif ($life === 'printed'): ?>
+                        <span class="status-badge badge-pass"><span class="status-dot"></span>Printed<?= $s['cert_no'] !== '' ? ' · ' . htmlspecialchars($s['cert_no']) : '' ?></span>
+                        <?php elseif (!$integrationReady && empty($s['is_typing'])): ?>
                         <span class="status-badge badge-none"><span class="status-dot"></span>Not Connected</span>
                         <?php elseif (!empty($s['print_ready'])): ?>
-                        <span class="status-badge badge-pass"><span class="status-dot"></span>Ready</span>
+                        <span class="status-badge badge-pass"><span class="status-dot"></span>Print-ready</span>
                         <?php elseif (!empty($s['is_typing']) && empty($s['print_ready'])): ?>
                         <span class="status-badge badge-pending"><span class="status-dot"></span>Need Typing Marks</span>
                         <?php elseif ($s['exam_passed'] && !empty($s['is_it']) && $s['atc_marks'] === null): ?>
                         <span class="status-badge badge-pending"><span class="status-dot"></span>Need ATC /60</span>
                         <?php elseif ($s['exam_passed']): ?>
-                        <span class="status-badge badge-pass"><span class="status-dot"></span>Passed</span>
+                        <span class="status-badge badge-pass"><span class="status-dot"></span>Graded</span>
                         <?php else: ?>
                         <span class="status-badge badge-pending"><span class="status-dot"></span>Pending / Fail</span>
                         <?php endif; ?>
@@ -605,11 +608,14 @@ $returnQs = http_build_query(array_filter([
 
                     <td style="text-align:center">
                         <div class="cert-actions">
-                        <?php if (!empty($s['print_ready'])): ?>
+                        <?php if (!empty($s['print_ready']) || !empty($s['cert_issued'])): ?>
                         <a href="generate_course_print_pack.php?reg_id=<?= urlencode($regId) ?>&preview=1"
-                           target="_blank" class="btn-cert" title="Print certificate and marksheet">
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
-                            Print
+                           target="_blank" class="btn-cert" title="Preview only — does not mark printed">
+                            Preview
+                        </a>
+                        <a href="generate_course_print_pack.php?reg_id=<?= urlencode($regId) ?>"
+                           target="_blank" class="btn-cert" title="Final download — marks Printed and assigns serial">
+                            <?= !empty($s['cert_issued']) ? 'Reprint' : 'Print' ?>
                         </a>
                         <?php else: ?>
                         <span class="btn-cert-disabled" title="<?php
@@ -619,7 +625,6 @@ $returnQs = http_build_query(array_filter([
                             elseif (!$s['exam_passed'] && empty($s['is_typing'])) echo 'Student has not passed the main exam yet';
                             else echo 'Not eligible';
                         ?>">
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
                             Not Eligible
                         </span>
                         <?php endif; ?>

@@ -24,9 +24,7 @@ if ($regId === '') {
 }
 
 $_GET['reg_id'] = $regId;
-if (!isset($_GET['preview'])) {
-    $_GET['preview'] = '1';
-}
+// preview=1 → inline QA only (no lifecycle print). Omit preview for final Download/Print.
 $GLOBALS['GYANAM_CAPTURE_PDF'] = true;
 
 $takePdf = static function (): string {

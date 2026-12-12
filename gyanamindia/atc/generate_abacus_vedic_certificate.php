@@ -93,7 +93,7 @@ try {
     $verifyUrl = '';
     if (!$preview) {
         try {
-            $issued = issueCertificateRecord($pdo, [
+            $issued = markCertificatePrinted($pdo, [
                 'cert_no' => $certNo,
                 'student_name' => $fullName,
                 'reg_id' => $regId,
@@ -109,7 +109,11 @@ try {
                 'admission_id' => $admissionId,
                 'issued_by_atc_id' => $stuAtcId ?: null,
                 'source' => 'abacus_vedic',
+                'printed_by_user_id' => (int)($_SESSION['user_id'] ?? 0) ?: null,
             ]);
+            if (!empty($issued['cert_no'])) {
+                $certNo = (string)$issued['cert_no'];
+            }
             $verifyUrl = (string)($issued['verify_url'] ?? '');
         } catch (Throwable $issueE) {
             $verifyUrl = rtrim(certificatePublicBaseUrl(), '/') . '/verify_certificate.php?' . http_build_query([

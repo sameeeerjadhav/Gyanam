@@ -3705,43 +3705,573 @@ function certificatePublicBaseUrl(): string
 function ensureIssuedCertificatesTable(PDO $pdo): void
 {
     static $done = false;
-    if ($done || isSchemaFlagSet('schema_issued_certificates_v1')) {
-        $done = true;
+    if ($done) {
         return;
     }
-    $pdo->exec("CREATE TABLE IF NOT EXISTS issued_certificates (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        verify_token VARCHAR(64) NOT NULL,
-        cert_no VARCHAR(80) NOT NULL,
-        student_name VARCHAR(200) NOT NULL,
-        reg_id VARCHAR(80) NOT NULL DEFAULT '',
-        course VARCHAR(200) NOT NULL,
-        atc_name VARCHAR(200) NOT NULL DEFAULT '',
-        atc_code VARCHAR(50) NOT NULL DEFAULT '',
-        score INT NOT NULL DEFAULT 0,
-        grade VARCHAR(20) NOT NULL DEFAULT '',
-        duration VARCHAR(80) NOT NULL DEFAULT '',
-        issue_date DATE NOT NULL,
-        brand VARCHAR(20) NOT NULL DEFAULT 'it',
-        photo_path VARCHAR(255) NULL,
-        admission_id INT NULL,
-        issued_by_atc_id INT NULL,
-        source VARCHAR(20) NOT NULL DEFAULT 'exam',
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE KEY uniq_verify_token (verify_token),
-        KEY idx_cert_no (cert_no)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    if (!isSchemaFlagSet('schema_issued_certificates_v1')) {
+        try {
+            $pdo->exec("CREATE TABLE IF NOT EXISTS issued_certificates (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                verify_token VARCHAR(64) NOT NULL,
+                cert_no VARCHAR(80) NOT NULL,
+                student_name VARCHAR(200) NOT NULL,
+                reg_id VARCHAR(80) NOT NULL DEFAULT '',
+                course VARCHAR(200) NOT NULL,
+                atc_name VARCHAR(200) NOT NULL DEFAULT '',
+                atc_code VARCHAR(50) NOT NULL DEFAULT '',
+                score INT NOT NULL DEFAULT 0,
+                grade VARCHAR(20) NOT NULL DEFAULT '',
+                duration VARCHAR(80) NOT NULL DEFAULT '',
+                issue_date DATE NOT NULL,
+                brand VARCHAR(20) NOT NULL DEFAULT 'it',
+                photo_path VARCHAR(255) NULL,
+                admission_id INT NULL,
+                issued_by_atc_id INT NULL,
+                source VARCHAR(20) NOT NULL DEFAULT 'exam',
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uniq_verify_token (verify_token),
+                KEY idx_cert_no (cert_no)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+            $cols = $pdo->query("SHOW COLUMNS FROM issued_certificates LIKE 'photo_path'")->fetch();
+            if (!$cols) {
+                $pdo->exec("ALTER TABLE issued_certificates ADD COLUMN photo_path VARCHAR(255) NULL AFTER brand");
+            }
+            markSchemaFlag('schema_issued_certificates_v1');
+        } catch (Throwable $e) {
+            // retry next request
+            return;
+        }
+    }
+
+    if (!isSchemaFlagSet('schema_issued_certificates_v2')) {
+        try {
+            $addCol = static function (PDO $pdo, string $col, string $ddl): void {
+                $cols = $pdo->query("SHOW COLUMNS FROM issued_certificates LIKE " . $pdo->quote($col))->fetch();
+                if (!$cols) {
+                    $pdo->exec("ALTER TABLE issued_certificates ADD COLUMN $ddl");
+                }
+            };
+            $addCol($pdo, 'lifecycle_status', "lifecycle_status VARCHAR(20) NOT NULL DEFAULT 'printed' AFTER source");
+            $addCol($pdo, 'printed_at', 'printed_at DATETIME NULL AFTER lifecycle_status');
+            $addCol($pdo, 'printed_by_user_id', 'printed_by_user_id INT NULL AFTER printed_at');
+            $addCol($pdo, 'dispatch_item_id', 'dispatch_item_id INT NULL AFTER printed_by_user_id');
+            $addCol($pdo, 'dispatched_at', 'dispatched_at DATETIME NULL AFTER dispatch_item_id');
+            $addCol($pdo, 'dispatched_by_user_id', 'dispatched_by_user_id INT NULL AFTER dispatched_at');
+            $addCol($pdo, 'template_key', 'template_key VARCHAR(40) NULL AFTER dispatched_by_user_id');
+
+            try {
+                $pdo->exec('UPDATE issued_certificates SET lifecycle_status = \'printed\' WHERE lifecycle_status IS NULL OR lifecycle_status = \'\'');
+                $pdo->exec('UPDATE issued_certificates SET printed_at = COALESCE(printed_at, created_at) WHERE printed_at IS NULL');
+            } catch (Throwable $e) {
+                // ignore backfill
+            }
+
+            $idx = $pdo->query("SHOW INDEX FROM issued_certificates WHERE Key_name = 'idx_ic_admission_brand'")->fetch();
+            if (!$idx) {
+                $pdo->exec('ALTER TABLE issued_certificates ADD INDEX idx_ic_admission_brand (admission_id, brand)');
+            }
+            $idx2 = $pdo->query("SHOW INDEX FROM issued_certificates WHERE Key_name = 'idx_ic_dispatch_item'")->fetch();
+            if (!$idx2) {
+                $pdo->exec('ALTER TABLE issued_certificates ADD INDEX idx_ic_dispatch_item (dispatch_item_id)');
+            }
+
+            markSchemaFlag('schema_issued_certificates_v2');
+        } catch (Throwable $e) {
+            // retry next request
+            return;
+        }
+    }
+
+    $done = true;
+}
+
+/** Normalize brand used for lifecycle rows (it / abacus). */
+function certificateIssuanceBrand(string $brand): string
+{
+    $brand = strtolower(trim($brand));
+    if ($brand === 'abacus' || $brand === 'vedic' || $brand === 'abacus_vedic') {
+        return 'abacus';
+    }
+    if ($brand === '' || $brand === 'it' || $brand === 'giit') {
+        return 'it';
+    }
+    return $brand;
+}
+
+function certificateIssuanceTemplateKey(string $brand): string
+{
+    return certificateIssuanceBrand($brand) === 'abacus' ? 'abacus_vedic' : 'it_course';
+}
+
+/** Human label for lifecycle_status. */
+function certificateLifecycleLabel(?string $status): string
+{
+    switch (strtolower(trim((string)$status))) {
+        case 'graded':
+            return 'Graded';
+        case 'print_ready':
+            return 'Print-ready';
+        case 'printed':
+            return 'Printed';
+        case 'dispatched':
+            return 'Dispatched';
+        default:
+            return '—';
+    }
+}
+
+function certificateLifecycleRank(?string $status): int
+{
+    switch (strtolower(trim((string)$status))) {
+        case 'graded':
+            return 1;
+        case 'print_ready':
+            return 2;
+        case 'printed':
+            return 3;
+        case 'dispatched':
+            return 4;
+        default:
+            return 0;
+    }
+}
+
+function normalizeCertificateIssueDate(string $issueDate): string
+{
+    $issueDate = trim($issueDate);
+    if ($issueDate === '') {
+        return date('Y-m-d');
+    }
+    if (preg_match('#^\d{2}/\d{2}/\d{4}$#', $issueDate)) {
+        $ts = DateTime::createFromFormat('d/m/Y', $issueDate);
+        return $ts ? $ts->format('Y-m-d') : date('Y-m-d');
+    }
+    if (strtotime($issueDate) !== false) {
+        return date('Y-m-d', strtotime($issueDate));
+    }
+    return date('Y-m-d');
+}
+
+/**
+ * Find the latest issuance row for an admission + brand.
+ */
+function findCertificateIssuance(PDO $pdo, int $admissionId, string $brand = 'it'): ?array
+{
+    if ($admissionId <= 0) {
+        return null;
+    }
+    ensureIssuedCertificatesTable($pdo);
+    $brand = certificateIssuanceBrand($brand);
+    try {
+        $st = $pdo->prepare("
+            SELECT * FROM issued_certificates
+            WHERE admission_id = ? AND brand = ?
+            ORDER BY id DESC
+            LIMIT 1
+        ");
+        $st->execute([$admissionId, $brand]);
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
+/**
+ * Ensure a lifecycle row exists for graded / print-ready (no serial allocation).
+ *
+ * @param array{
+ *   student_name?:string, reg_id?:string, course?:string, grade?:string, score?:int,
+ *   atc_name?:string, atc_code?:string, issued_by_atc_id?:?int, photo_path?:string,
+ *   print_ready?:bool, source?:string, issue_date?:string
+ * } $meta
+ */
+function ensureCertificateIssuance(PDO $pdo, int $admissionId, string $brand, array $meta = []): ?array
+{
+    if ($admissionId <= 0) {
+        return null;
+    }
+    ensureIssuedCertificatesTable($pdo);
+    $brand = certificateIssuanceBrand($brand);
+    $templateKey = certificateIssuanceTemplateKey($brand);
+    $desired = !empty($meta['print_ready']) ? 'print_ready' : 'graded';
+    $existing = findCertificateIssuance($pdo, $admissionId, $brand);
+
+    $studentName = trim((string)($meta['student_name'] ?? ($existing['student_name'] ?? '')));
+    $regId = trim((string)($meta['reg_id'] ?? ($existing['reg_id'] ?? '')));
+    $course = trim((string)($meta['course'] ?? ($existing['course'] ?? '')));
+    $grade = trim((string)($meta['grade'] ?? ($existing['grade'] ?? '')));
+    $score = (int)($meta['score'] ?? ($existing['score'] ?? 0));
+    $atcName = trim((string)($meta['atc_name'] ?? ($existing['atc_name'] ?? '')));
+    $atcCode = trim((string)($meta['atc_code'] ?? ($existing['atc_code'] ?? '')));
+    $photoPath = trim((string)($meta['photo_path'] ?? ($existing['photo_path'] ?? '')));
+    $source = trim((string)($meta['source'] ?? ($existing['source'] ?? ($brand === 'abacus' ? 'abacus_vedic' : 'exam'))));
+    $issueDate = normalizeCertificateIssueDate((string)($meta['issue_date'] ?? ($existing['issue_date'] ?? date('Y-m-d'))));
+    $atcId = isset($meta['issued_by_atc_id'])
+        ? ((int)$meta['issued_by_atc_id'] ?: null)
+        : (isset($existing['issued_by_atc_id']) ? (int)$existing['issued_by_atc_id'] : null);
+
+    if ($studentName === '' || $course === '') {
+        try {
+            $st = $pdo->prepare("
+                SELECT a.first_name, a.middle_name, a.last_name, a.registration_id, a.roll_no, a.course, a.photo, a.atc_id,
+                       atc.name AS atc_name, atc.atc_code
+                FROM admissions a
+                LEFT JOIN atc_centers atc ON atc.id = a.atc_id
+                WHERE a.id = ?
+                LIMIT 1
+            ");
+            $st->execute([$admissionId]);
+            $adm = $st->fetch(PDO::FETCH_ASSOC) ?: [];
+            if ($studentName === '') {
+                $studentName = function_exists('studentDisplayNameFrom')
+                    ? studentDisplayNameFrom($adm)
+                    : trim(trim((string)($adm['first_name'] ?? '')) . ' ' . trim((string)($adm['last_name'] ?? '')));
+            }
+            if ($regId === '') {
+                $regId = trim((string)($adm['registration_id'] ?? ''));
+                if ($regId === '') {
+                    $regId = trim((string)($adm['roll_no'] ?? ''));
+                }
+            }
+            if ($course === '') {
+                $course = trim((string)($adm['course'] ?? ''));
+            }
+            if ($photoPath === '') {
+                $photoPath = trim((string)($adm['photo'] ?? ''));
+            }
+            if ($atcName === '') {
+                $atcName = trim((string)($adm['atc_name'] ?? ''));
+            }
+            if ($atcCode === '') {
+                $atcCode = trim((string)($adm['atc_code'] ?? ''));
+            }
+            if (!$atcId && !empty($adm['atc_id'])) {
+                $atcId = (int)$adm['atc_id'];
+            }
+        } catch (Throwable $e) {
+            // keep defaults
+        }
+    }
+    if ($studentName === '') {
+        $studentName = 'Student';
+    }
+    if ($course === '') {
+        $course = $brand === 'abacus' ? 'Abacus / Vedic Maths' : 'Course';
+    }
 
     try {
-        $cols = $pdo->query("SHOW COLUMNS FROM issued_certificates LIKE 'photo_path'")->fetch();
-        if (!$cols) {
-            $pdo->exec("ALTER TABLE issued_certificates ADD COLUMN photo_path VARCHAR(255) NULL AFTER brand");
+        if ($existing) {
+            $currentStatus = (string)($existing['lifecycle_status'] ?? 'printed');
+            $newStatus = $currentStatus;
+            // Never downgrade past print_ready once printed/dispatched
+            if (certificateLifecycleRank($currentStatus) < certificateLifecycleRank('printed')) {
+                $newStatus = certificateLifecycleRank($desired) > certificateLifecycleRank($currentStatus)
+                    ? $desired
+                    : $currentStatus;
+                if (certificateLifecycleRank($desired) >= 2 && certificateLifecycleRank($currentStatus) < 2) {
+                    $newStatus = 'print_ready';
+                } elseif (certificateLifecycleRank($currentStatus) < 1) {
+                    $newStatus = $desired;
+                }
+            }
+
+            $pdo->prepare("
+                UPDATE issued_certificates SET
+                    student_name = ?, reg_id = ?, course = ?, grade = ?, score = ?,
+                    atc_name = ?, atc_code = ?, photo_path = ?, issued_by_atc_id = ?,
+                    source = ?, template_key = ?, issue_date = ?,
+                    lifecycle_status = ?
+                WHERE id = ?
+            ")->execute([
+                $studentName,
+                $regId,
+                $course,
+                $grade,
+                $score,
+                $atcName,
+                $atcCode,
+                $photoPath !== '' ? $photoPath : null,
+                $atcId,
+                $source !== '' ? $source : 'exam',
+                $templateKey,
+                $issueDate,
+                $newStatus,
+                (int)$existing['id'],
+            ]);
+            return findCertificateIssuance($pdo, $admissionId, $brand);
         }
-        markSchemaFlag('schema_issued_certificates_v1');
-        $done = true;
+
+        $token = bin2hex(random_bytes(16));
+        $certNo = 'PENDING-' . $admissionId . '-' . strtoupper($brand);
+        $pdo->prepare("INSERT INTO issued_certificates
+            (verify_token, cert_no, student_name, reg_id, course, atc_name, atc_code,
+             score, grade, duration, issue_date, brand, photo_path, admission_id, issued_by_atc_id, source,
+             lifecycle_status, template_key)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")->execute([
+            $token,
+            $certNo,
+            $studentName,
+            $regId,
+            $course,
+            $atcName,
+            $atcCode,
+            $score,
+            $grade,
+            '',
+            $issueDate,
+            $brand,
+            $photoPath !== '' ? $photoPath : null,
+            $admissionId,
+            $atcId,
+            $source !== '' ? $source : 'exam',
+            $desired,
+            $templateKey,
+        ]);
+        return findCertificateIssuance($pdo, $admissionId, $brand);
     } catch (Throwable $e) {
-        // ignore — retry next request
+        return null;
     }
+}
+
+/**
+ * Mark final print: allocate/reuse serial, set printed + operator. Idempotent.
+ *
+ * @return array{token:string, verify_url:string, cert_no:string, id:int}
+ */
+function markCertificatePrinted(PDO $pdo, array $data): array
+{
+    ensureIssuedCertificatesTable($pdo);
+
+    if (!empty($data['preview'])) {
+        $peek = trim((string)($data['cert_no'] ?? 'PREVIEW'));
+        return [
+            'token' => '',
+            'verify_url' => rtrim(certificatePublicBaseUrl(), '/') . '/verify_certificate.php?sample=1',
+            'cert_no' => $peek,
+            'id' => 0,
+        ];
+    }
+
+    $admissionId = (int)($data['admission_id'] ?? 0);
+    $brand = certificateIssuanceBrand((string)($data['brand'] ?? 'it'));
+    $templateKey = certificateIssuanceTemplateKey($brand);
+    $forceNewSerial = !empty($data['force_new_serial']);
+    $userId = isset($data['printed_by_user_id']) ? (int)$data['printed_by_user_id'] : (int)($_SESSION['user_id'] ?? 0);
+    if ($userId <= 0) {
+        $userId = null;
+    }
+
+    $issueDate = normalizeCertificateIssueDate((string)($data['issue_date'] ?? date('Y-m-d')));
+    $studentName = trim((string)($data['student_name'] ?? ''));
+    $regId = trim((string)($data['reg_id'] ?? ''));
+    $course = trim((string)($data['course'] ?? ''));
+    $grade = trim((string)($data['grade'] ?? ''));
+    $score = (int)($data['score'] ?? 0);
+    $duration = trim((string)($data['duration'] ?? ''));
+    $atcName = trim((string)($data['atc_name'] ?? ''));
+    $atcCode = trim((string)($data['atc_code'] ?? ''));
+    $photoPath = trim((string)($data['photo_path'] ?? ''));
+    $source = trim((string)($data['source'] ?? ($brand === 'abacus' ? 'abacus_vedic' : 'exam'))) ?: 'exam';
+    $atcId = isset($data['issued_by_atc_id']) && $data['issued_by_atc_id'] ? (int)$data['issued_by_atc_id'] : null;
+
+    if ($photoPath === '' && $admissionId > 0) {
+        try {
+            $ps = $pdo->prepare('SELECT photo FROM admissions WHERE id = ? LIMIT 1');
+            $ps->execute([$admissionId]);
+            $photoPath = trim((string)($ps->fetchColumn() ?: ''));
+        } catch (Throwable $e) {
+            $photoPath = '';
+        }
+    }
+
+    $existing = $admissionId > 0 ? findCertificateIssuance($pdo, $admissionId, $brand) : null;
+    $alreadyPrinted = $existing && certificateLifecycleRank($existing['lifecycle_status'] ?? '') >= 3;
+    $reuseSerial = $alreadyPrinted && !$forceNewSerial && trim((string)($existing['cert_no'] ?? '')) !== ''
+        && !str_starts_with((string)$existing['cert_no'], 'PENDING-');
+
+    $certNo = $reuseSerial
+        ? trim((string)$existing['cert_no'])
+        : trim((string)($data['cert_no'] ?? ''));
+    if ($certNo === '' || str_starts_with($certNo, 'PENDING-')) {
+        $certNo = buildCourseCertificateNumber($pdo, $brand === 'abacus' ? 'abacus' : 'it', $regId, $course, (int)date('Y', strtotime($issueDate)), true);
+    }
+
+    $token = $existing && !empty($existing['verify_token'])
+        ? (string)$existing['verify_token']
+        : bin2hex(random_bytes(16));
+
+    $keepDispatched = $existing && certificateLifecycleRank($existing['lifecycle_status'] ?? '') >= 4;
+    $status = $keepDispatched ? 'dispatched' : 'printed';
+
+    if ($existing) {
+        $pdo->prepare("
+            UPDATE issued_certificates SET
+                verify_token = ?, cert_no = ?, student_name = ?, reg_id = ?, course = ?,
+                atc_name = ?, atc_code = ?, score = ?, grade = ?, duration = ?, issue_date = ?,
+                brand = ?, photo_path = ?, issued_by_atc_id = ?, source = ?,
+                lifecycle_status = ?, printed_at = COALESCE(printed_at, NOW()),
+                printed_by_user_id = COALESCE(?, printed_by_user_id),
+                template_key = ?
+            WHERE id = ?
+        ")->execute([
+            $token,
+            $certNo,
+            $studentName !== '' ? $studentName : (string)($existing['student_name'] ?? 'Student'),
+            $regId,
+            $course !== '' ? $course : (string)($existing['course'] ?? ''),
+            $atcName,
+            $atcCode,
+            $score,
+            $grade,
+            $duration,
+            $issueDate,
+            $brand,
+            $photoPath !== '' ? $photoPath : null,
+            $atcId,
+            $source,
+            $status,
+            $userId,
+            $templateKey,
+            (int)$existing['id'],
+        ]);
+        $id = (int)$existing['id'];
+    } else {
+        $pdo->prepare("INSERT INTO issued_certificates
+            (verify_token, cert_no, student_name, reg_id, course, atc_name, atc_code,
+             score, grade, duration, issue_date, brand, photo_path, admission_id, issued_by_atc_id, source,
+             lifecycle_status, printed_at, printed_by_user_id, template_key)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?)")->execute([
+            $token,
+            $certNo,
+            $studentName !== '' ? $studentName : 'Student',
+            $regId,
+            $course,
+            $atcName,
+            $atcCode,
+            $score,
+            $grade,
+            $duration,
+            $issueDate,
+            $brand,
+            $photoPath !== '' ? $photoPath : null,
+            $admissionId > 0 ? $admissionId : null,
+            $atcId,
+            $source,
+            'printed',
+            $userId,
+            $templateKey,
+        ]);
+        $id = (int)$pdo->lastInsertId();
+    }
+
+    if ($source === 'manual' && empty($data['preview'])) {
+        $scheduleAtcId = (int)($atcId ?? 0);
+        if ($scheduleAtcId <= 0 && $admissionId > 0) {
+            try {
+                $atcLookup = $pdo->prepare('SELECT atc_id FROM admissions WHERE id = ? LIMIT 1');
+                $atcLookup->execute([$admissionId]);
+                $scheduleAtcId = (int)($atcLookup->fetchColumn() ?: 0);
+            } catch (Exception $e) {
+                $scheduleAtcId = 0;
+            }
+        }
+        recordManualCertificateExamStatus($pdo, $admissionId, $scheduleAtcId, $score, $issueDate, $course);
+    }
+
+    return [
+        'token' => $token,
+        'verify_url' => rtrim(certificatePublicBaseUrl(), '/') . '/verify_certificate.php?t=' . urlencode($token),
+        'cert_no' => $certNo,
+        'id' => $id,
+    ];
+}
+
+/**
+ * Link a Certificate dispatch line and advance lifecycle to dispatched.
+ */
+function markCertificateDispatched(PDO $pdo, int $admissionId, int $dispatchItemId, ?int $userId = null, ?string $brand = null): bool
+{
+    if ($admissionId <= 0 || $dispatchItemId <= 0) {
+        return false;
+    }
+    ensureIssuedCertificatesTable($pdo);
+    $userId = $userId && $userId > 0 ? $userId : (int)($_SESSION['user_id'] ?? 0) ?: null;
+
+    try {
+        $row = null;
+        if ($brand !== null && $brand !== '') {
+            $row = findCertificateIssuance($pdo, $admissionId, $brand);
+        }
+        if (!$row) {
+            // Prefer printed IT/abacus rows for this admission
+            $st = $pdo->prepare("
+                SELECT * FROM issued_certificates
+                WHERE admission_id = ?
+                ORDER BY
+                    CASE brand WHEN 'it' THEN 0 WHEN 'abacus' THEN 1 ELSE 2 END,
+                    id DESC
+                LIMIT 1
+            ");
+            $st->execute([$admissionId]);
+            $row = $st->fetch(PDO::FETCH_ASSOC) ?: null;
+        }
+        if (!$row) {
+            // Create a minimal printed→dispatched placeholder so ATC can still show linkage later
+            ensureCertificateIssuance($pdo, $admissionId, $brand ?: 'it', ['print_ready' => true]);
+            $row = findCertificateIssuance($pdo, $admissionId, $brand ?: 'it');
+        }
+        if (!$row) {
+            return false;
+        }
+
+        $pdo->prepare("
+            UPDATE issued_certificates SET
+                lifecycle_status = 'dispatched',
+                dispatch_item_id = ?,
+                dispatched_at = COALESCE(dispatched_at, NOW()),
+                dispatched_by_user_id = COALESCE(?, dispatched_by_user_id),
+                printed_at = COALESCE(printed_at, NOW())
+            WHERE id = ?
+        ")->execute([$dispatchItemId, $userId, (int)$row['id']]);
+        return true;
+    } catch (Throwable $e) {
+        return false;
+    }
+}
+
+/**
+ * Map admission_id => [brand => row] for listed admissions.
+ *
+ * @param list<int> $admissionIds
+ * @return array<int, array<string, array>>
+ */
+function getCertificateIssuanceMap(PDO $pdo, array $admissionIds): array
+{
+    $admissionIds = array_values(array_unique(array_filter(array_map('intval', $admissionIds), static fn($id) => $id > 0)));
+    if ($admissionIds === []) {
+        return [];
+    }
+    ensureIssuedCertificatesTable($pdo);
+    $ph = implode(',', array_fill(0, count($admissionIds), '?'));
+    $map = [];
+    try {
+        $st = $pdo->prepare("SELECT * FROM issued_certificates WHERE admission_id IN ($ph) ORDER BY id ASC");
+        $st->execute($admissionIds);
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+            $aid = (int)($row['admission_id'] ?? 0);
+            $brand = certificateIssuanceBrand((string)($row['brand'] ?? 'it'));
+            if ($aid <= 0) {
+                continue;
+            }
+            // Keep latest per brand
+            $map[$aid][$brand] = $row;
+        }
+    } catch (Throwable $e) {
+        return [];
+    }
+    return $map;
 }
 
 /**
@@ -3757,34 +4287,48 @@ function ensureIssuedCertificatesTable(PDO $pdo): void
  */
 function issueCertificateRecord(PDO $pdo, array $data): array
 {
+    // Preview / sample must never write a lifecycle row or consume serials.
+    if (!empty($data['preview']) || !empty($data['sample'])) {
+        $certNo = trim((string)($data['cert_no'] ?? 'PREVIEW'));
+        return [
+            'token' => '',
+            'verify_url' => rtrim(certificatePublicBaseUrl(), '/') . '/verify_certificate.php?' . http_build_query([
+                'sample' => '1',
+                'cert_no' => $certNo,
+                'name' => trim((string)($data['student_name'] ?? '')),
+                'reg_id' => trim((string)($data['reg_id'] ?? '')),
+                'course' => trim((string)($data['course'] ?? '')),
+                'atc' => trim((string)($data['atc_name'] ?? '')),
+                'grade' => trim((string)($data['grade'] ?? '')),
+                'brand' => certificateIssuanceBrand((string)($data['brand'] ?? 'it')),
+            ]),
+            'cert_no' => $certNo,
+            'id' => 0,
+        ];
+    }
+
+    // Prefer lifecycle-aware print path when admission is known (IT / Abacus / manual).
+    if (!empty($data['admission_id'])) {
+        return markCertificatePrinted($pdo, $data);
+    }
+
     ensureIssuedCertificatesTable($pdo);
     $token = bin2hex(random_bytes(16));
     $certNo = trim((string)($data['cert_no'] ?? ''));
-    $issueDate = trim((string)($data['issue_date'] ?? date('Y-m-d')));
-    if (preg_match('#^\d{2}/\d{2}/\d{4}$#', $issueDate)) {
-        $ts = DateTime::createFromFormat('d/m/Y', $issueDate);
-        $issueDate = $ts ? $ts->format('Y-m-d') : date('Y-m-d');
-    } elseif (strtotime($issueDate) !== false) {
-        $issueDate = date('Y-m-d', strtotime($issueDate));
-    } else {
-        $issueDate = date('Y-m-d');
-    }
+    $issueDate = normalizeCertificateIssueDate((string)($data['issue_date'] ?? date('Y-m-d')));
+    $brand = certificateIssuanceBrand((string)($data['brand'] ?? 'it'));
 
     $photoPath = trim((string)($data['photo_path'] ?? ''));
-    if ($photoPath === '' && !empty($data['admission_id'])) {
-        try {
-            $ps = $pdo->prepare('SELECT photo FROM admissions WHERE id = ? LIMIT 1');
-            $ps->execute([(int)$data['admission_id']]);
-            $photoPath = trim((string)($ps->fetchColumn() ?: ''));
-        } catch (Throwable $e) {
-            $photoPath = '';
-        }
+    $userId = isset($data['printed_by_user_id']) ? (int)$data['printed_by_user_id'] : (int)($_SESSION['user_id'] ?? 0);
+    if ($userId <= 0) {
+        $userId = null;
     }
 
     $stmt = $pdo->prepare("INSERT INTO issued_certificates
         (verify_token, cert_no, student_name, reg_id, course, atc_name, atc_code,
-         score, grade, duration, issue_date, brand, photo_path, admission_id, issued_by_atc_id, source)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+         score, grade, duration, issue_date, brand, photo_path, admission_id, issued_by_atc_id, source,
+         lifecycle_status, printed_at, printed_by_user_id, template_key)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?)");
     $stmt->execute([
         $token,
         $certNo,
@@ -3797,34 +4341,15 @@ function issueCertificateRecord(PDO $pdo, array $data): array
         trim((string)($data['grade'] ?? '')),
         trim((string)($data['duration'] ?? '')),
         $issueDate,
-        trim((string)($data['brand'] ?? 'it')) ?: 'it',
+        $brand,
         $photoPath !== '' ? $photoPath : null,
-        isset($data['admission_id']) && $data['admission_id'] ? (int)$data['admission_id'] : null,
+        null,
         isset($data['issued_by_atc_id']) && $data['issued_by_atc_id'] ? (int)$data['issued_by_atc_id'] : null,
         trim((string)($data['source'] ?? 'exam')) ?: 'exam',
+        'printed',
+        $userId,
+        certificateIssuanceTemplateKey($brand),
     ]);
-
-    if (trim((string)($data['source'] ?? '')) === 'manual' && empty($data['preview'])) {
-        $scheduleAtcId = (int)($data['issued_by_atc_id'] ?? 0);
-        $scheduleAdmissionId = (int)($data['admission_id'] ?? 0);
-        if ($scheduleAtcId <= 0 && $scheduleAdmissionId > 0) {
-            try {
-                $atcLookup = $pdo->prepare('SELECT atc_id FROM admissions WHERE id = ? LIMIT 1');
-                $atcLookup->execute([$scheduleAdmissionId]);
-                $scheduleAtcId = (int)($atcLookup->fetchColumn() ?: 0);
-            } catch (Exception $e) {
-                $scheduleAtcId = 0;
-            }
-        }
-        recordManualCertificateExamStatus(
-            $pdo,
-            $scheduleAdmissionId,
-            $scheduleAtcId,
-            (int)($data['score'] ?? 0),
-            $issueDate,
-            trim((string)($data['course'] ?? ''))
-        );
-    }
 
     $verifyUrl = rtrim(certificatePublicBaseUrl(), '/') . '/verify_certificate.php?t=' . urlencode($token);
     return [

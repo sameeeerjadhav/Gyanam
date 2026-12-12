@@ -127,6 +127,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade']))
             )) {
                 $flashErr = 'Could not save. Choose a valid grade (A++–C).';
             } else {
+                $sharePaid = admissionHasHoSharePaid($pdo, $admissionId, (int)($row['atc_id'] ?? 0) ?: null, $row);
+                ensureCertificateIssuance($pdo, $admissionId, 'abacus', [
+                    'course' => (string)($row['course'] ?? ''),
+                    'grade' => $grade,
+                    'score' => $score !== null ? (int)$score : 0,
+                    'issued_by_atc_id' => (int)($row['atc_id'] ?? 0) ?: null,
+                    'print_ready' => $sharePaid && $level !== '',
+                    'source' => 'abacus_vedic',
+                ]);
                 $flashOk = 'Grade saved. You can preview or download the certificate.';
             }
         }
@@ -306,6 +315,25 @@ foreach ($students as $s) {
         'ready_to_print' => $readyToPrint,
     ];
 }
+
+$issuanceMap = getCertificateIssuanceMap($pdo, array_column($rows, 'id'));
+foreach ($rows as &$r) {
+    $iss = $issuanceMap[(int)$r['id']]['abacus'] ?? null;
+    $life = (string)($iss['lifecycle_status'] ?? '');
+    if ($life === '' && !empty($r['ready_to_print'])) {
+        $life = 'print_ready';
+    } elseif ($life === '' && !empty($r['complete'])) {
+        $life = 'graded';
+    }
+    $r['lifecycle_status'] = $life;
+    $r['lifecycle_label'] = certificateLifecycleLabel($life !== '' ? $life : null);
+    $r['cert_no'] = ($iss && !str_starts_with((string)($iss['cert_no'] ?? ''), 'PENDING-'))
+        ? trim((string)$iss['cert_no'])
+        : '';
+    $r['already_printed'] = certificateLifecycleRank($life) >= 3;
+}
+unset($r);
+
 $savedCount = 0;
 $paidCount = 0;
 $readyCount = 0;
@@ -316,7 +344,8 @@ foreach ($rows as $r) {
     if (!empty($r['share_paid'])) {
         $paidCount++;
     }
-    if (!empty($r['ready_to_print'])) {
+    // Pack queue: print-ready and not yet printed/dispatched
+    if (!empty($r['ready_to_print']) && empty($r['already_printed'])) {
         $readyCount++;
     }
 }
@@ -578,7 +607,7 @@ $showPackBar = !$requireAtcOrSearch && $readyCount > 0 && $templateOk;
                             <div class="av-row<?= $showPackBar ? ' has-check' : '' ?>">
                                 <?php if ($showPackBar): ?>
                                 <div>
-                                    <?php if (!empty($r['ready_to_print'])): ?>
+                                    <?php if (!empty($r['ready_to_print']) && empty($r['already_printed'])): ?>
                                         <input type="checkbox" class="av-check av-ready-cb" value="<?= (int)$r['id'] ?>" checked form="avPackForm" name="admission_ids[]">
                                     <?php endif; ?>
                                 </div>
@@ -626,10 +655,16 @@ $showPackBar = !$requireAtcOrSearch && $readyCount > 0 && $templateOk;
                                            <?= $r['level_ok'] ? '' : 'disabled' ?>>
                                 </div>
                                 <div>
-                                    <?php if (!empty($r['ready_to_print'])): ?>
-                                        <span class="av-badge ok">Ready to print</span>
-                                    <?php elseif ($r['complete']): ?>
-                                        <span class="av-badge wait">Grade saved</span>
+                                    <?php
+                                    $life = (string)($r['lifecycle_status'] ?? '');
+                                    if ($life === 'dispatched'): ?>
+                                        <span class="av-badge ok">Dispatched<?= $r['cert_no'] !== '' ? ' · ' . htmlspecialchars($r['cert_no']) : '' ?></span>
+                                    <?php elseif ($life === 'printed'): ?>
+                                        <span class="av-badge ok">Printed<?= $r['cert_no'] !== '' ? ' · ' . htmlspecialchars($r['cert_no']) : '' ?></span>
+                                    <?php elseif ($life === 'print_ready' || !empty($r['ready_to_print'])): ?>
+                                        <span class="av-badge ok">Print-ready</span>
+                                    <?php elseif ($life === 'graded' || $r['complete']): ?>
+                                        <span class="av-badge wait">Graded</span>
                                     <?php else: ?>
                                         <span class="av-badge wait">Pending</span>
                                     <?php endif; ?>

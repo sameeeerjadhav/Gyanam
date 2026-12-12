@@ -184,6 +184,7 @@ try {
     }
 } catch (Exception $e) {}
 
+$issuanceMap = getCertificateIssuanceMap($pdo, array_map(static fn($r) => (int)$r['admission_id'], $rows));
 $readyCount = 0;
 $collectedCount = 0;
 foreach ($rows as &$row) {
@@ -191,6 +192,26 @@ foreach ($rows as &$row) {
     $row['collected'] = $latest && (int)$latest['collected'] === 1;
     $row['collected_on'] = $row['collected'] ? (string)($latest['date_issued'] ?? '') : '';
     $row['received_by'] = $latest['received_by'] ?? '';
+    $aid = (int)$row['admission_id'];
+    $detail = strtolower((string)($row['item_detail'] ?? $row['course'] ?? ''));
+    $brandHint = (str_contains($detail, 'abacus') || str_contains($detail, 'vedic')) ? 'abacus' : 'it';
+    $iss = $issuanceMap[$aid][$brandHint] ?? ($issuanceMap[$aid]['abacus'] ?? ($issuanceMap[$aid]['it'] ?? null));
+    // Prefer row linked to this dispatch item
+    if (!empty($issuanceMap[$aid])) {
+        foreach ($issuanceMap[$aid] as $cand) {
+            if ((int)($cand['dispatch_item_id'] ?? 0) === (int)$row['dispatch_item_id']) {
+                $iss = $cand;
+                break;
+            }
+        }
+    }
+    $certNo = trim((string)($iss['cert_no'] ?? ''));
+    if (str_starts_with($certNo, 'PENDING-')) {
+        $certNo = '';
+    }
+    $row['cert_no'] = $certNo;
+    $row['lifecycle_status'] = (string)($iss['lifecycle_status'] ?? 'dispatched');
+    $row['lifecycle_label'] = certificateLifecycleLabel($row['lifecycle_status']);
     if ($row['collected']) {
         $collectedCount++;
     } else {
@@ -310,6 +331,7 @@ sort($courseOptions);
                             <tr>
                                 <th>Student</th>
                                 <th>Course</th>
+                                <th>Cert no</th>
                                 <th>Dispatch</th>
                                 <th>Remark</th>
                                 <th></th>
@@ -320,7 +342,7 @@ sort($courseOptions);
                             $collected = !empty($row['collected']);
                             $collectedOn = $collected && $row['collected_on'] !== '' ? date('d M Y', strtotime($row['collected_on'])) : '';
                             $isDup = stripos((string)$row['item_detail'], 'Duplicate #') === 0;
-                            $search = mb_strtolower($row['student_name'] . ' ' . $row['roll_no'] . ' ' . $row['course']);
+                            $search = mb_strtolower($row['student_name'] . ' ' . $row['roll_no'] . ' ' . $row['course'] . ' ' . ($row['cert_no'] ?? ''));
                         ?>
                             <tr data-search="<?= htmlspecialchars($search) ?>" data-collected="<?= $collected ? '1' : '0' ?>" data-item="<?= (int)$row['dispatch_item_id'] ?>">
                                 <td>
@@ -330,6 +352,14 @@ sort($courseOptions);
                                 <td>
                                     <?= htmlspecialchars($row['course']) ?>
                                     <?php if ($isDup): ?><div class="cd-sub">Duplicate certificate</div><?php endif; ?>
+                                </td>
+                                <td>
+                                    <?php if (!empty($row['cert_no'])): ?>
+                                        <div class="cd-name" style="font-size:.8rem"><?= htmlspecialchars($row['cert_no']) ?></div>
+                                        <div class="cd-sub"><?= htmlspecialchars($row['lifecycle_label'] ?? 'Dispatched') ?></div>
+                                    <?php else: ?>
+                                        <span class="cd-sub">—</span>
+                                    <?php endif; ?>
                                 </td>
                                 <td>
                                     <div><?= htmlspecialchars($row['dispatch_id'] ?: ('#' . $row['dispatch_item_id'])) ?></div>

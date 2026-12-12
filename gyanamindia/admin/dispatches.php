@@ -95,6 +95,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     // Insert into dispatch_items
                     $pdo->prepare("INSERT INTO dispatch_items (dispatch_id, admission_id, item_type, item_detail, inventory_item_id, quantity, status) VALUES (?, ?, ?, ?, ?, 1, ?)")
                         ->execute([$dispPK, $admId, $item['type'], $item['detail'], $item['inventory_item_id'] ?: null, $itemStatus]);
+                    $dispatchItemId = (int)$pdo->lastInsertId();
+
+                    // Link student certificate issuance → dispatched (shared lifecycle)
+                    if ($itemStatus === 'Dispatched' && strcasecmp((string)($item['type'] ?? ''), 'Certificate') === 0 && $dispatchItemId > 0) {
+                        $detail = strtolower((string)($item['detail'] ?? ''));
+                        $brandHint = (str_contains($detail, 'abacus') || str_contains($detail, 'vedic')) ? 'abacus' : 'it';
+                        try {
+                            markCertificateDispatched($pdo, $admId, $dispatchItemId, (int)($_SESSION['user_id'] ?? 0) ?: null, $brandHint);
+                        } catch (Throwable $e) { /* non-fatal */ }
+                    }
 
                     // Deduct inventory if dispatching
                     if ($itemStatus === 'Dispatched' && !empty($item['inventory_item_id'])) {

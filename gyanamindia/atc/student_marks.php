@@ -61,13 +61,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_save_atc_marks']
         exit;
     }
     $total = $examMarks + $marks;
+    $gradeLabel = courseExamGradeFromScore($total);
+    $printReady = $examMarks >= 0 && $marks >= 0 && $total >= 40 && $gradeLabel !== 'Fail';
+    ensureCertificateIssuance($pdo, $admissionId, 'it', [
+        'course' => (string)($row['course'] ?? ''),
+        'grade' => $gradeLabel,
+        'score' => $total,
+        'issued_by_atc_id' => $atcId,
+        'print_ready' => $printReady,
+        'source' => 'exam',
+    ]);
     echo json_encode([
         'success' => true,
         'message' => 'Marks saved.',
         'atc_marks' => $marks,
         'exam_marks' => $examMarks,
         'total' => $total,
-        'grade' => courseExamGradeFromScore($total),
+        'grade' => $gradeLabel,
     ]);
     exit;
 }
