@@ -3,6 +3,30 @@
  * Shared Utility Functions — Gyanam Portal
  */
 
+// PHP 7.4 polyfills (Hostinger may still be < 8.0 on some vhosts)
+if (!function_exists('str_contains')) {
+    function str_contains(string $haystack, string $needle): bool
+    {
+        return $needle === '' || strpos($haystack, $needle) !== false;
+    }
+}
+if (!function_exists('str_starts_with')) {
+    function str_starts_with(string $haystack, string $needle): bool
+    {
+        return $needle === '' || strncmp($haystack, $needle, strlen($needle)) === 0;
+    }
+}
+if (!function_exists('str_ends_with')) {
+    function str_ends_with(string $haystack, string $needle): bool
+    {
+        if ($needle === '') {
+            return true;
+        }
+        $len = strlen($needle);
+        return $len === 0 || substr($haystack, -$len) === $needle;
+    }
+}
+
 /** India Standard Time for all portal dates/times (PHP + MySQL session). */
 function ensureIndiaTimezone(?PDO $pdo = null): void {
     static $phpDone = false;
@@ -4024,14 +4048,30 @@ function ensureIssuedCertificatesTable(PDO $pdo): void
                 // ignore backfill
             }
 
-            $idx = $pdo->query("SHOW INDEX FROM issued_certificates WHERE Key_name = 'idx_ic_admission_brand'")->fetch();
-            if (!$idx) {
-                $pdo->exec('ALTER TABLE issued_certificates ADD INDEX idx_ic_admission_brand (admission_id, brand)');
-            }
-            $idx2 = $pdo->query("SHOW INDEX FROM issued_certificates WHERE Key_name = 'idx_ic_dispatch_item'")->fetch();
-            if (!$idx2) {
-                $pdo->exec('ALTER TABLE issued_certificates ADD INDEX idx_ic_dispatch_item (dispatch_item_id)');
-            }
+            try {
+                $idx = $pdo->query("
+                    SELECT 1 FROM information_schema.statistics
+                    WHERE table_schema = DATABASE()
+                      AND table_name = 'issued_certificates'
+                      AND index_name = 'idx_ic_admission_brand'
+                    LIMIT 1
+                ")->fetchColumn();
+                if (!$idx) {
+                    $pdo->exec('ALTER TABLE issued_certificates ADD INDEX idx_ic_admission_brand (admission_id, brand)');
+                }
+            } catch (Throwable $e) { /* index optional */ }
+            try {
+                $idx2 = $pdo->query("
+                    SELECT 1 FROM information_schema.statistics
+                    WHERE table_schema = DATABASE()
+                      AND table_name = 'issued_certificates'
+                      AND index_name = 'idx_ic_dispatch_item'
+                    LIMIT 1
+                ")->fetchColumn();
+                if (!$idx2) {
+                    $pdo->exec('ALTER TABLE issued_certificates ADD INDEX idx_ic_dispatch_item (dispatch_item_id)');
+                }
+            } catch (Throwable $e) { /* index optional */ }
 
             markSchemaFlag('schema_issued_certificates_v2');
         } catch (Throwable $e) {
