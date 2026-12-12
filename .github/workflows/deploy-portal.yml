@@ -1,0 +1,39 @@
+name: Deploy portal
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'gyanamindia/**'
+      - 'scripts/hostinger-sync-portal.sh'
+      - '.github/workflows/deploy-portal.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-portal
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Sync portal on Hostinger
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.PORTAL_SSH_HOST }}
+          username: ${{ secrets.PORTAL_SSH_USER }}
+          key: ${{ secrets.PORTAL_SSH_KEY }}
+          port: ${{ secrets.PORTAL_SSH_PORT || 22 }}
+          script_stop: true
+          script: |
+            set -euo pipefail
+            REPO="${HOME}/domains/portal.gyanamindia.com/public_html/portal"
+            if [[ ! -f "$REPO/scripts/hostinger-sync-portal.sh" ]]; then
+              # First boot: pull repo then use the script once it exists.
+              cd "$REPO"
+              git fetch origin main
+              git checkout main
+              git pull --ff-only origin main
+            fi
+            bash "$REPO/scripts/hostinger-sync-portal.sh"
