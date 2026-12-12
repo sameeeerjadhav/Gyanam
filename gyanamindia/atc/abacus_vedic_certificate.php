@@ -134,6 +134,39 @@ try {
 }
 
 $savedMarksMap = getAdmissionAbacusMarksMap($pdo, array_column($students, 'id'));
+
+// Certificate dispatches for this ATC (admission_id => true when HO has dispatched).
+$dispatchedMap = [];
+$collectedMap = [];
+try {
+    $dst = $pdo->prepare("
+        SELECT di.admission_id,
+               COALESCE(cd.collected, 0) AS collected
+        FROM dispatch_items di
+        INNER JOIN material_dispatches md ON md.id = di.dispatch_id
+        LEFT JOIN certificate_distributions cd
+            ON cd.dispatch_item_id = di.id AND cd.atc_id = md.atc_id
+        WHERE md.atc_id = ?
+          AND di.item_type = 'Certificate'
+          AND di.status = 'Dispatched'
+          AND di.admission_id IS NOT NULL
+    ");
+    $dst->execute([$atcId]);
+    foreach ($dst->fetchAll(PDO::FETCH_ASSOC) ?: [] as $drow) {
+        $aid = (int)($drow['admission_id'] ?? 0);
+        if ($aid <= 0) {
+            continue;
+        }
+        $dispatchedMap[$aid] = true;
+        if (!empty($drow['collected'])) {
+            $collectedMap[$aid] = true;
+        }
+    }
+} catch (Exception $e) {
+    $dispatchedMap = [];
+    $collectedMap = [];
+}
+
 $rows = [];
 foreach ($students as $s) {
     $sid = (int)$s['id'];
@@ -145,6 +178,9 @@ foreach ($students as $s) {
     $level = abacusVedicLevelFromCourseName($s['course'] ?? '');
     $photoUrl = abacusVedicStudentPhotoUrlAtc($s['photo'] ?? null);
     $sharePaid = !empty($s['ho_share_paid']) || isset($paidMap[$sid]);
+    $gradeSaved = $saved !== null && ($saved['grade'] ?? '') !== '';
+    $dispatched = isset($dispatchedMap[$sid]);
+    $collected = isset($collectedMap[$sid]);
     $initials = '';
     $name = studentDisplayNameFrom($s);
     foreach (preg_split('/\s+/', $name) ?: [] as $part) {
@@ -159,6 +195,37 @@ foreach ($students as $s) {
         $initials = '?';
     }
     $canGrade = $sharePaid && $level !== '';
+
+    // Pipeline step: 1 unpaid → 2 add grade → 3 await HO → 4 collect
+    if (!$sharePaid) {
+        $step = 1;
+        $stepKey = 'pay_share';
+        $stepLabel = '1 · Pay HO share';
+        $nextHint = 'Pay share first, then you can add grade.';
+    } elseif (!$gradeSaved) {
+        $step = 2;
+        $stepKey = 'add_grade';
+        $stepLabel = '2 · Add grade';
+        $nextHint = $level !== ''
+            ? 'Share paid — add centre exam grade.'
+            : 'Course name must include Level-1 … Level-8.';
+    } elseif (!$dispatched) {
+        $step = 3;
+        $stepKey = 'await_dispatch';
+        $stepLabel = '3 · HO will dispatch';
+        $nextHint = 'Grade saved. Head Office will print and dispatch the certificate.';
+    } elseif (!$collected) {
+        $step = 4;
+        $stepKey = 'collect';
+        $stepLabel = '4 · Collect at centre';
+        $nextHint = 'Certificate dispatched — mark collection under Certificate Distribution.';
+    } else {
+        $step = 5;
+        $stepKey = 'done';
+        $stepLabel = 'Done';
+        $nextHint = 'Certificate handed over to student.';
+    }
+
     $rows[] = [
         'id' => $sid,
         'name' => $name,
@@ -170,20 +237,38 @@ foreach ($students as $s) {
         'level' => $level,
         'grade' => $saved['grade'] ?? '',
         'score' => $saved['score'] ?? null,
-        'complete' => $saved !== null && ($saved['grade'] ?? '') !== '',
+        'complete' => $gradeSaved,
         'level_ok' => $level !== '',
         'share_paid' => $sharePaid,
         'can_grade' => $canGrade,
+        'dispatched' => $dispatched,
+        'collected' => $collected,
+        'step' => $step,
+        'step_key' => $stepKey,
+        'step_label' => $stepLabel,
+        'next_hint' => $nextHint,
     ];
 }
 $savedCount = 0;
 $sharePaidCount = 0;
+$awaitDispatchCount = 0;
+$readyCollectCount = 0;
+$unpaidCount = 0;
 foreach ($rows as $r) {
     if (!empty($r['complete'])) {
         $savedCount++;
     }
     if (!empty($r['share_paid'])) {
         $sharePaidCount++;
+    }
+    if (($r['step_key'] ?? '') === 'pay_share') {
+        $unpaidCount++;
+    }
+    if (($r['step_key'] ?? '') === 'await_dispatch') {
+        $awaitDispatchCount++;
+    }
+    if (($r['step_key'] ?? '') === 'collect') {
+        $readyCollectCount++;
     }
 }
 ?>
@@ -227,7 +312,21 @@ foreach ($rows as $r) {
             background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.2);
             border-radius: 999px; padding: .2rem .55rem; font-size: .68rem; font-weight: 700;
         }
-        .av-kpi { display: grid; grid-template-columns: repeat(4, 1fr); gap: .85rem; margin-bottom: 1.1rem; }
+        .av-flow {
+            display: grid; grid-template-columns: repeat(4, 1fr); gap: .65rem;
+            margin: 1rem 0 0; padding-top: .9rem; border-top: 1px solid rgba(255,255,255,.18);
+        }
+        .av-flow-step {
+            background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.16);
+            border-radius: 12px; padding: .7rem .75rem;
+        }
+        .av-flow-step .n {
+            display: inline-flex; width: 22px; height: 22px; border-radius: 999px; align-items: center; justify-content: center;
+            background: rgba(255,255,255,.2); font-size: .72rem; font-weight: 800; margin-bottom: .35rem;
+        }
+        .av-flow-step strong { display: block; font-size: .8rem; font-weight: 800; color: #fff !important; }
+        .av-flow-step span { display: block; margin-top: .2rem; font-size: .72rem; line-height: 1.35; color: rgba(255,255,255,.9) !important; font-weight: 600; }
+        .av-kpi { display: grid; grid-template-columns: repeat(5, 1fr); gap: .75rem; margin-bottom: 1.1rem; }
         .av-kpi article {
             background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 1rem 1.1rem;
             box-shadow: 0 1px 2px rgba(15,23,42,.04);
@@ -254,8 +353,8 @@ foreach ($rows as $r) {
         .av-search:focus { outline: none; border-color: #14b8a6; box-shadow: 0 0 0 3px rgba(20,184,166,.15); }
         .av-row-head, .av-row {
             display: grid;
-            grid-template-columns: minmax(260px, 2fr) 90px 120px minmax(130px, 1fr) 100px 130px 140px;
-            gap: .85rem; align-items: center; padding: .95rem 1.25rem;
+            grid-template-columns: minmax(240px, 1.8fr) 80px 110px minmax(120px, .9fr) 90px minmax(150px, 1.1fr) minmax(160px, 1.1fr);
+            gap: .75rem; align-items: center; padding: .95rem 1.25rem;
             width: 100%;
         }
         .av-row-head {
@@ -294,14 +393,22 @@ foreach ($rows as $r) {
             height: 34px; padding: 0 .8rem; border: none; border-radius: 9px;
             background: linear-gradient(135deg, #059669, #0d9488); color: #fff;
             font-weight: 800; cursor: pointer; font-size: .75rem;
+            text-decoration: none; display: inline-flex; align-items: center; justify-content: center;
         }
+        .av-btn.ghost { background: #fff; color: #0f766e; border: 1.5px solid #99f6e4; }
+        .av-btn.warn { background: linear-gradient(135deg, #ea580c, #f59e0b); }
         .av-btn:disabled { opacity: .42; cursor: not-allowed; }
+        .av-actions { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
+        .av-hint { font-size: .7rem; color: #64748b; font-weight: 600; line-height: 1.35; margin-top: .3rem; max-width: 16rem; }
+        .av-badge.info { background: #e0f2fe; color: #075985; }
+        .av-badge.done { background: #ede9fe; color: #5b21b6; }
         .av-empty { padding: 2.5rem 1.25rem; text-align: center; color: #64748b; font-weight: 600; }
         @media (max-width: 1100px) {
+            .av-flow { grid-template-columns: 1fr 1fr; }
             .av-kpi { grid-template-columns: 1fr 1fr; }
             .av-row-head { display: none; }
             .av-row { grid-template-columns: 1fr 1fr; }
-            .av-stu { grid-column: 1 / -1; }
+            .av-stu, .av-actions { grid-column: 1 / -1; }
         }
     </style>
 </head>
@@ -316,7 +423,7 @@ foreach ($rows as $r) {
                 </button>
                 <div class="header-greeting">
                     <h2>Abacus / Vedic Marks</h2>
-                    <p>Add grade after share is paid · certificates are dispatched by HO</p>
+                    <p>Share → Grade → HO dispatch → Collect</p>
                 </div>
             </div>
             <div class="header-right">
@@ -328,23 +435,46 @@ foreach ($rows as $r) {
         <div class="page-content">
             <div class="av-page">
                 <div class="av-hero">
-                    <h3>Centre exam grades</h3>
+                    <h3>Share → Grade → Dispatch</h3>
                     <p>
-                        Add grade only after <strong>HO share is paid</strong> for the student.
+                        Follow this path for every Abacus / Vedic student.
+                        Soft-copy download is not available here — Head Office prints and dispatches certificates to your ATC.
                         Level comes from the course name and cannot be edited.
-                        Soft-copy certificates are printed by Head Office and dispatched to your ATC — preview/download is not available here.
                     </p>
                     <div class="av-place">Place on certificate · <?= htmlspecialchars($defaultPlace !== '' ? $defaultPlace : 'ATC city') ?></div>
                     <div class="av-key">
                         <span>A++ : 90+</span><span>A+ : 80–89</span><span>A : 66–79</span><span>B : 55–65</span><span>C : 40–54</span>
                     </div>
+                    <div class="av-flow">
+                        <div class="av-flow-step">
+                            <div class="n">1</div>
+                            <strong>Pay HO share</strong>
+                            <span>Report to GYANAM → pay share for the student</span>
+                        </div>
+                        <div class="av-flow-step">
+                            <div class="n">2</div>
+                            <strong>Add grade</strong>
+                            <span>After share is paid, enter centre exam grade here</span>
+                        </div>
+                        <div class="av-flow-step">
+                            <div class="n">3</div>
+                            <strong>HO prints &amp; dispatches</strong>
+                            <span>Wait for Head Office — no PDF download at ATC</span>
+                        </div>
+                        <div class="av-flow-step">
+                            <div class="n">4</div>
+                            <strong>Collect at centre</strong>
+                            <span>Hand over under Certificate Distribution</span>
+                        </div>
+                    </div>
                 </div>
 
                 <div class="av-kpi">
                     <article><strong><?= count($rows) ?></strong><span>Students</span></article>
-                    <article><strong><?= $sharePaidCount ?></strong><span>Share paid</span></article>
-                    <article><strong><?= $savedCount ?></strong><span>Grade saved</span></article>
-                    <article><strong><?= count($rows) - $savedCount ?></strong><span>Grade pending</span></article>
+                    <article><strong><?= $unpaidCount ?></strong><span>Need pay share</span></article>
+                    <article><strong><?= max(0, $sharePaidCount - $savedCount) ?></strong><span>Need grade</span></article>
+                    <article><strong><?= $awaitDispatchCount ?></strong><span>Awaiting HO</span></article>
+                    <article><strong><?= $readyCollectCount ?></strong><span>Ready to collect</span></article>
                 </div>
 
                 <?php if ($flashOk !== ''): ?><div class="av-flash ok"><?= htmlspecialchars($flashOk) ?></div><?php endif; ?>
@@ -366,11 +496,11 @@ foreach ($rows as $r) {
                         <div class="av-empty">No active Abacus or Vedic Maths students found for this centre.</div>
                     <?php else: ?>
                         <div class="av-row-head">
-                            <div>Student</div><div>Level</div><div>Share</div><div>Grade</div><div>Score</div><div>Status</div><div>Action</div>
+                            <div>Student</div><div>Level</div><div>Share</div><div>Grade</div><div>Score</div><div>Next step</div><div>Action</div>
                         </div>
                         <div id="avScroll">
                         <?php foreach ($rows as $r): ?>
-                            <div class="av-row" data-search="<?= htmlspecialchars(mb_strtolower($r['name'] . ' ' . $r['reg_id'] . ' ' . $r['course'] . ' ' . $r['stream'])) ?>">
+                            <div class="av-row" data-search="<?= htmlspecialchars(mb_strtolower($r['name'] . ' ' . $r['reg_id'] . ' ' . $r['course'] . ' ' . $r['stream'] . ' ' . $r['step_label'])) ?>">
                                 <div class="av-stu">
                                     <?php if ($r['photo'] !== ''): ?>
                                         <img class="av-photo" src="<?= htmlspecialchars($r['photo']) ?>" alt="<?= htmlspecialchars($r['name']) ?>">
@@ -410,21 +540,40 @@ foreach ($rows as $r) {
                                            <?= $r['can_grade'] ? '' : 'disabled' ?>>
                                 </div>
                                 <div>
-                                    <?php if ($r['complete']): ?>
-                                        <span class="av-badge ok">Grade saved</span>
-                                    <?php elseif (!$r['share_paid']): ?>
-                                        <span class="av-badge lock">Pay share</span>
+                                    <?php if ($r['step_key'] === 'pay_share'): ?>
+                                        <span class="av-badge lock"><?= htmlspecialchars($r['step_label']) ?></span>
+                                    <?php elseif ($r['step_key'] === 'add_grade'): ?>
+                                        <span class="av-badge wait"><?= htmlspecialchars($r['step_label']) ?></span>
+                                    <?php elseif ($r['step_key'] === 'await_dispatch'): ?>
+                                        <span class="av-badge info"><?= htmlspecialchars($r['step_label']) ?></span>
+                                    <?php elseif ($r['step_key'] === 'collect'): ?>
+                                        <span class="av-badge ok"><?= htmlspecialchars($r['step_label']) ?></span>
                                     <?php else: ?>
-                                        <span class="av-badge wait">Add grade</span>
+                                        <span class="av-badge done"><?= htmlspecialchars($r['step_label']) ?></span>
                                     <?php endif; ?>
+                                    <div class="av-hint"><?= htmlspecialchars($r['next_hint']) ?></div>
                                 </div>
-                                <div>
-                                    <form id="av-<?= (int)$r['id'] ?>" method="post">
-                                        <input type="hidden" name="save_abacus_grade" value="1">
-                                        <input type="hidden" name="admission_id" value="<?= (int)$r['id'] ?>">
-                                        <button type="submit" class="av-btn" <?= $r['can_grade'] ? '' : 'disabled' ?>
-                                            title="<?= $r['share_paid'] ? 'Save grade' : 'Pay HO share first' ?>">Save grade</button>
-                                    </form>
+                                <div class="av-actions">
+                                    <?php if ($r['step_key'] === 'pay_share'): ?>
+                                        <a class="av-btn warn" href="pay_share.php">Pay share</a>
+                                    <?php elseif ($r['step_key'] === 'add_grade'): ?>
+                                        <form id="av-<?= (int)$r['id'] ?>" method="post">
+                                            <input type="hidden" name="save_abacus_grade" value="1">
+                                            <input type="hidden" name="admission_id" value="<?= (int)$r['id'] ?>">
+                                            <button type="submit" class="av-btn" <?= $r['can_grade'] ? '' : 'disabled' ?>>Save grade</button>
+                                        </form>
+                                    <?php elseif ($r['step_key'] === 'await_dispatch'): ?>
+                                        <form id="av-<?= (int)$r['id'] ?>" method="post">
+                                            <input type="hidden" name="save_abacus_grade" value="1">
+                                            <input type="hidden" name="admission_id" value="<?= (int)$r['id'] ?>">
+                                            <button type="submit" class="av-btn ghost" title="Update saved grade">Update grade</button>
+                                        </form>
+                                        <span class="av-hint" style="margin:0">HO will dispatch</span>
+                                    <?php elseif ($r['step_key'] === 'collect'): ?>
+                                        <a class="av-btn" href="certificate_distribution.php">Collect</a>
+                                    <?php else: ?>
+                                        <a class="av-btn ghost" href="certificate_distribution.php">View distribution</a>
+                                    <?php endif; ?>
                                 </div>
                             </div>
                         <?php endforeach; ?>
