@@ -14,19 +14,9 @@ $userName = sanitize(getUserName());
 $atcId = $_SESSION['atc_id'] ?? null;
 
 // Handle AJAX requests
-// ── Helper: check if a student's HO share has been paid ───────────────────
+// ── Helper: same share-paid map as Abacus grades / Razorpay / Admin cash ──
 function isSharePaid($pdo, $studentId) {
-    try {
-        $sp = $pdo->prepare("SELECT student_ids FROM share_payments WHERE atc_id = (SELECT atc_id FROM admissions WHERE id = ?) AND status = 'Completed'");
-        $sp->execute([$studentId]);
-        foreach ($sp->fetchAll(PDO::FETCH_COLUMN) as $json) {
-            $ids = json_decode($json, true);
-            if (is_array($ids) && in_array((string)$studentId, array_map('strval', $ids))) {
-                return true;
-            }
-        }
-    } catch (Exception $e) { /* table may not exist yet */ }
-    return false;
+    return admissionHasHoSharePaid($pdo, (int)$studentId);
 }
 
 // ── AJAX handlers ─────────────────────────────────────────────────────────

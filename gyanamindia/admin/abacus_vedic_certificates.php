@@ -261,7 +261,7 @@ foreach ($students as $s) {
     $saved = $savedMarksMap[$sid] ?? null;
     $level = abacusVedicLevelFromCourseName($s['course'] ?? '');
     $photoUrl = adminAbacusPhotoUrl($s['photo'] ?? null);
-    $sharePaid = !empty($s['ho_share_paid']) || isset($paidMap[$sid]);
+    $sharePaid = isset($paidMap[$sid]);
     $complete = $saved !== null && ($saved['grade'] ?? '') !== '';
     $levelOk = $level !== '';
     $readyToPrint = $sharePaid && $complete && $levelOk;

@@ -214,7 +214,7 @@ foreach ($students as $s) {
     $saved = $savedMarksMap[$sid] ?? null;
     $level = abacusVedicLevelFromCourseName($s['course'] ?? '');
     $photoUrl = abacusVedicStudentPhotoUrlAtc($s['photo'] ?? null);
-    $sharePaid = !empty($s['ho_share_paid']) || isset($paidMap[$sid]);
+    $sharePaid = isset($paidMap[$sid]);
     $gradeSaved = $saved !== null && ($saved['grade'] ?? '') !== '';
     $dispatched = isset($dispatchedMap[$sid]);
     $collected = isset($collectedMap[$sid]);

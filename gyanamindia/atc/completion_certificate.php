@@ -90,12 +90,7 @@ try {
             a.first_name, a.middle_name, a.last_name,
             a.course, a.photo, a.mobile, a.created_at,
             CASE WHEN a.photo IS NOT NULL AND TRIM(a.photo) != '' THEN 1 ELSE 0 END AS has_photo,
-            (
-                SELECT COUNT(*) FROM share_payments sp
-                WHERE sp.atc_id = a.atc_id
-                  AND sp.status = 'Completed'
-                  AND JSON_CONTAINS(sp.student_ids, CAST(a.id AS JSON), '$')
-            ) AS share_paid,
+            COALESCE(a.ho_share_paid, 0) AS ho_share_paid,
             COALESCE(es.exam_status, '') AS exam_status
         FROM admissions a
         LEFT JOIN exam_schedules es ON es.admission_id = a.id AND es.atc_id = a.atc_id
@@ -109,7 +104,9 @@ try {
     $pager = paginationMeta(0, $pagerParams);
 }
 
+$paidMapCc = getHoSharePaidAdmissionIds($pdo, (int)$atcId);
 foreach ($students as &$_s) {
+    $_s['share_paid'] = isset($paidMapCc[(int)$_s['id']]) ? 1 : 0;
     $_s['exam_passed'] = !empty($examPassByAdm[(int)$_s['id']]) || (($_s['exam_status'] ?? '') === 'Passed') ? 1 : 0;
 }
 unset($_s);

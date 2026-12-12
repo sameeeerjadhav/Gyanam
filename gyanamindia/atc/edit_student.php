@@ -63,19 +63,8 @@ foreach ($atcCourseRows as $row) {
     $courseMaterialOptionsMap[$row['course_name']] = $opts;
 }
 
-// Check share paid
-function isSharePaid_Edit($pdo, $studentId) {
-    try {
-        $sp = $pdo->prepare("SELECT student_ids FROM share_payments WHERE atc_id = (SELECT atc_id FROM admissions WHERE id = ?) AND status = 'Completed'");
-        $sp->execute([$studentId]);
-        foreach ($sp->fetchAll(PDO::FETCH_COLUMN) as $json) {
-            $ids = json_decode($json, true);
-            if (is_array($ids) && in_array((string)$studentId, array_map('strval', $ids))) return true;
-        }
-    } catch (Exception $e) {}
-    return false;
-}
-$sharePaid = isSharePaid_Edit($pdo, $stuId);
+// Same share-paid map as Abacus grades / Razorpay / Admin cash
+$sharePaid = admissionHasHoSharePaid($pdo, (int)$stuId, (int)($stu['atc_id'] ?? 0) ?: null, $stu);
 
 function e($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); }
 

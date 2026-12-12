@@ -541,9 +541,9 @@ $allStudents = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 $activeStudentCount = count($allStudents);
 
-// Only show students whose HO share is paid (via share_payments or ho_share_paid flag)
+// Only show students whose HO share is paid (same map: Razorpay + Admin cash + flag)
 foreach ($allStudents as &$s) {
-    $s['share_paid'] = isset($paidStudentIds[intval($s['id'])]) || !empty($s['ho_share_paid']);
+    $s['share_paid'] = isset($paidStudentIds[intval($s['id'])]);
 }
 unset($s);
 

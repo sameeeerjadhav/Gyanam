@@ -84,7 +84,7 @@ foreach ($admissionIds as $admissionId) {
         continue;
     }
 
-    $sharePaid = !empty($stu['ho_share_paid']) || isset($paidMap[$admissionId]);
+    $sharePaid = isset($paidMap[$admissionId]);
     $saved = $marksMap[$admissionId] ?? null;
     $grade = trim((string)($saved['grade'] ?? ''));
     $level = abacusVedicLevelFromCourseName($stu['course'] ?? '');

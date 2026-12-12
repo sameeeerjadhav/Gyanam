@@ -145,20 +145,13 @@ if (!empty($scopeAtcIds)) {
         }));
     }
 
-    // ── Share-paid map (scoped ATCs) ──────────────────────────────────────────
+    // ── Share-paid map (Razorpay + Admin cash + ho_share_paid flag) ───────────
     $paidMap = [];
-    try {
-        $spStmt = $pdo->prepare("SELECT student_ids FROM share_payments WHERE atc_id IN ($phAtc) AND status = 'Completed'");
-        $spStmt->execute($scopeAtcIds);
-        foreach ($spStmt->fetchAll(PDO::FETCH_COLUMN) as $json) {
-            $ids = json_decode($json, true);
-            if (is_array($ids)) {
-                foreach ($ids as $sid) {
-                    $paidMap[(int)$sid] = true;
-                }
-            }
+    foreach ($scopeAtcIds as $scopeAtcId) {
+        foreach (getHoSharePaidAdmissionIds($pdo, (int)$scopeAtcId) as $sid => $_paid) {
+            $paidMap[(int)$sid] = true;
         }
-    } catch (Exception $e) {}
+    }
 
     // ── Dispatch items ────────────────────────────────────────────────────────
     $partialDispatched = [];
@@ -297,8 +290,7 @@ if (!empty($scopeAtcIds)) {
 
     // ── Categorize students ───────────────────────────────────────────────────
     foreach ($allStudents as $s) {
-        $isSharePaid = isset($paidMap[(int)$s['id']]) || !empty($s['ho_share_paid']);
-        if (!$isSharePaid) {
+        if (!isset($paidMap[(int)$s['id']])) {
             continue;
         }
 

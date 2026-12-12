@@ -393,19 +393,8 @@ try {
 // share_payments.student_ids stores a JSON array of admission IDs that were paid in that batch.
 // We decode them in PHP to build a reliable lookup — the old JSON_EXTRACT JOIN was broken.
 
-$paidAdmissionIds = [];
-try {
-    $sp = $pdo->prepare("SELECT student_ids FROM share_payments WHERE atc_id = ? AND status = 'Completed'");
-    $sp->execute([$atcId]);
-    foreach ($sp->fetchAll(PDO::FETCH_COLUMN) as $json) {
-        $ids = json_decode($json, true);
-        if (is_array($ids)) {
-            foreach ($ids as $id) {
-                $paidAdmissionIds[intval($id)] = true;
-            }
-        }
-    }
-} catch (Exception $e) {}
+// Same map as Abacus grades/certs: Completed receipts (Razorpay + Admin cash) + ho_share_paid flag
+$paidAdmissionIds = getHoSharePaidAdmissionIds($pdo, (int)$atcId);
 
 // Fetch ALL active admissions — a re-enrolled student will have multiple rows (one per course)
 $stmt = $pdo->prepare("
@@ -424,7 +413,7 @@ $allAdmissions = $stmt->fetchAll(PDO::FETCH_ASSOC);
 $students = [];
 foreach ($allAdmissions as $row) {
     $aid = intval($row['id']);
-    $row['share_paid'] = (isset($paidAdmissionIds[$aid]) || !empty($row['ho_share_paid'])) ? 1 : 0;
+    $row['share_paid'] = isset($paidAdmissionIds[$aid]) ? 1 : 0;
     $students[] = $row;
 }
 

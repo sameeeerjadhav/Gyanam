@@ -262,20 +262,8 @@ $pdo = getDBConnection();
 $userName = sanitize(getUserName());
 $atcId = $_SESSION['atc_id'] ?? null;
 
-// ── Build set of student IDs whose share has been paid by this ATC ──────────
-$paidStudentIds = [];
-try {
-    $sp = $pdo->prepare("SELECT student_ids FROM share_payments WHERE atc_id = ? AND status = 'Completed'");
-    $sp->execute([$atcId]);
-    foreach ($sp->fetchAll(PDO::FETCH_COLUMN) as $json) {
-        $ids = json_decode($json, true);
-        if (is_array($ids)) {
-            foreach ($ids as $id) {
-                $paidStudentIds[intval($id)] = true;
-            }
-        }
-    }
-} catch (Exception $e) { /* share_payments table may not exist yet */ }
+// ── Same share-paid map as Abacus / Razorpay / Admin cash ───────────────────
+$paidStudentIds = getHoSharePaidAdmissionIds($pdo, (int)$atcId);
 
 try {
     $pdo->query('SELECT exam_status FROM exam_schedules LIMIT 1');

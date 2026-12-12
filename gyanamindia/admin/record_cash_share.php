@@ -63,19 +63,7 @@ if ($selAtcId > 0) {
         }
     }
 
-    $paidMap = [];
-    try {
-        $sp = $pdo->prepare("SELECT student_ids FROM share_payments WHERE atc_id = ? AND status = 'Completed'");
-        $sp->execute([$selAtcId]);
-        foreach ($sp->fetchAll(PDO::FETCH_COLUMN) as $json) {
-            $ids = json_decode((string)$json, true);
-            if (is_array($ids)) {
-                foreach ($ids as $id) {
-                    $paidMap[(int)$id] = true;
-                }
-            }
-        }
-    } catch (Exception $e) {}
+    $paidMap = getHoSharePaidAdmissionIds($pdo, $selAtcId);
 
     $shareMapPack = buildHoShareAmountMap($pdo, $selAtcId);
     $st = $pdo->prepare("

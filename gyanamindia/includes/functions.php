@@ -890,12 +890,23 @@ function resolveStudentDlcShare(array $admission, PDO $pdo): float {
  *
  * @return array<int,true>
  */
+/**
+ * Single “HO share paid” map used everywhere (Abacus grades/certs, hall tickets, pay share, DLC, etc.).
+ * Union of:
+ *   1) Completed share_payments.student_ids (Razorpay online + Admin cash/UPI receipts)
+ *   2) admissions.ho_share_paid = 1 (flag set when those payments complete)
+ *
+ * @return array<int,true> admission_id => true
+ */
 function getHoSharePaidAdmissionIds(PDO $pdo, ?int $atcId = null): array {
+    ensureSharePaymentSchema($pdo);
     $paid = [];
+
+    // 1) Completed payment receipts (online Razorpay + Admin cash / offline)
     try {
         if ($atcId) {
             $sp = $pdo->prepare("SELECT student_ids FROM share_payments WHERE atc_id = ? AND status = 'Completed'");
-            $sp->execute([$atcId]);
+            $sp->execute([(int)$atcId]);
         } else {
             $sp = $pdo->query("SELECT student_ids FROM share_payments WHERE status = 'Completed'");
         }
@@ -905,10 +916,30 @@ function getHoSharePaidAdmissionIds(PDO $pdo, ?int $atcId = null): array {
                 continue;
             }
             foreach ($ids as $id) {
-                $paid[(int)$id] = true;
+                $id = (int)$id;
+                if ($id > 0) {
+                    $paid[$id] = true;
+                }
             }
         }
     } catch (Exception $e) {}
+
+    // 2) Admissions flag (same unlock if receipt JSON and flag ever diverge)
+    try {
+        if ($atcId) {
+            $st = $pdo->prepare("SELECT id FROM admissions WHERE atc_id = ? AND COALESCE(ho_share_paid, 0) = 1");
+            $st->execute([(int)$atcId]);
+        } else {
+            $st = $pdo->query("SELECT id FROM admissions WHERE COALESCE(ho_share_paid, 0) = 1");
+        }
+        foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $id) {
+            $id = (int)$id;
+            if ($id > 0) {
+                $paid[$id] = true;
+            }
+        }
+    } catch (Exception $e) {}
+
     return $paid;
 }
 
@@ -2128,20 +2159,8 @@ function recordOfflineSharePayment(
         return ['success' => false, 'message' => 'Select an ATC and at least one unpaid student.'];
     }
 
-    // Already-paid admissions for this ATC
-    $paidMap = [];
-    try {
-        $sp = $pdo->prepare("SELECT student_ids FROM share_payments WHERE atc_id = ? AND status = 'Completed'");
-        $sp->execute([$atcId]);
-        foreach ($sp->fetchAll(PDO::FETCH_COLUMN) as $json) {
-            $ids = json_decode((string)$json, true);
-            if (is_array($ids)) {
-                foreach ($ids as $id) {
-                    $paidMap[(int)$id] = true;
-                }
-            }
-        }
-    } catch (Exception $e) {}
+    // Already-paid admissions for this ATC (Completed receipts + ho_share_paid flag)
+    $paidMap = getHoSharePaidAdmissionIds($pdo, $atcId);
 
     $sharePack = buildHoShareAmountMap($pdo, $atcId);
     $map = $sharePack['map'];
@@ -3141,28 +3160,19 @@ function admissionHasPhoto(array $student): bool
 }
 
 /**
- * HO share paid via Completed share_payments and/or admissions.ho_share_paid.
+ * HO share paid via the same map everywhere (Razorpay + Admin cash + admissions flag).
  */
 function admissionHasHoSharePaid(PDO $pdo, int $admissionId, ?int $atcId = null, ?array $studentRow = null): bool
 {
-    ensureSharePaymentSchema($pdo);
+    if ($admissionId <= 0) {
+        return false;
+    }
+    // Fast path when caller already loaded the flag
     if ($studentRow !== null && !empty($studentRow['ho_share_paid'])) {
         return true;
     }
     $paidMap = getHoSharePaidAdmissionIds($pdo, $atcId);
-    if (isset($paidMap[$admissionId])) {
-        return true;
-    }
-    if ($studentRow !== null) {
-        return false;
-    }
-    try {
-        $st = $pdo->prepare('SELECT COALESCE(ho_share_paid, 0) FROM admissions WHERE id = ? LIMIT 1');
-        $st->execute([$admissionId]);
-        return (bool)$st->fetchColumn();
-    } catch (Exception $e) {
-        return false;
-    }
+    return isset($paidMap[$admissionId]);
 }
 
 /**
