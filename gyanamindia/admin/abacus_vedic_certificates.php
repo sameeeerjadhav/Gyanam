@@ -128,58 +128,76 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade']))
 $paidMap = getHoSharePaidAdmissionIds($pdo, $filterAtcId > 0 ? $filterAtcId : null);
 
 $students = [];
+$pagerParams = paginationParams(50);
+$pager = paginationMeta(0, $pagerParams);
+$requireAtcOrSearch = ($filterAtcId <= 0 && $filterQ === '');
 try {
-    $sql = "
-        SELECT
-            a.id, a.atc_id, a.roll_no, a.registration_id,
-            a.first_name, a.middle_name, a.last_name, a.gender,
-            a.course, a.photo, COALESCE(a.ho_share_paid, 0) AS ho_share_paid,
-            c.course_type,
-            atc.name AS atc_name, atc.city AS atc_city, atc.atc_code
-        FROM admissions a
-        LEFT JOIN courses c ON c.course_name = a.course
-        LEFT JOIN atc_centers atc ON atc.id = a.atc_id
-        WHERE a.status = 'Active'
-          AND (
-                LOWER(COALESCE(a.course, '')) LIKE '%abacus%'
-             OR LOWER(COALESCE(a.course, '')) LIKE '%vedic%'
-          )
-    ";
-    $params = [];
-    if ($filterAtcId > 0) {
-        $sql .= ' AND a.atc_id = ?';
-        $params[] = $filterAtcId;
-    }
-    if ($filterStream === 'abacus') {
-        $sql .= " AND LOWER(COALESCE(a.course, '')) LIKE '%abacus%' AND LOWER(COALESCE(a.course, '')) NOT LIKE '%vedic%'";
-    } elseif ($filterStream === 'vedic') {
-        $sql .= " AND LOWER(COALESCE(a.course, '')) LIKE '%vedic%'";
-    }
-    if ($filterQ !== '') {
-        $sql .= " AND (
-            LOWER(CONCAT_WS(' ', a.first_name, a.middle_name, a.last_name)) LIKE ?
-            OR LOWER(COALESCE(a.registration_id, '')) LIKE ?
-            OR LOWER(COALESCE(a.roll_no, '')) LIKE ?
-            OR LOWER(COALESCE(a.course, '')) LIKE ?
-            OR LOWER(COALESCE(atc.name, '')) LIKE ?
-        )";
-        $like = '%' . mb_strtolower($filterQ) . '%';
-        array_push($params, $like, $like, $like, $like, $like);
-    }
-    $sql .= ' ORDER BY atc.name ASC, a.first_name ASC, a.last_name ASC, a.id DESC';
-    $st = $pdo->prepare($sql);
-    $st->execute($params);
-    $seen = [];
-    foreach ($st->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
-        $id = (int)($row['id'] ?? 0);
-        if ($id <= 0 || isset($seen[$id])) {
-            continue;
+    if (!$requireAtcOrSearch) {
+        $whereSql = "
+            a.status = 'Active'
+            AND (
+                  LOWER(COALESCE(a.course, '')) LIKE '%abacus%'
+               OR LOWER(COALESCE(a.course, '')) LIKE '%vedic%'
+            )
+        ";
+        $params = [];
+        if ($filterAtcId > 0) {
+            $whereSql .= ' AND a.atc_id = ?';
+            $params[] = $filterAtcId;
         }
-        if (!isStrictAbacusVedicAdmission($row['course_type'] ?? null, $row['course'] ?? null)) {
-            continue;
+        if ($filterStream === 'abacus') {
+            $whereSql .= " AND LOWER(COALESCE(a.course, '')) LIKE '%abacus%' AND LOWER(COALESCE(a.course, '')) NOT LIKE '%vedic%'";
+        } elseif ($filterStream === 'vedic') {
+            $whereSql .= " AND LOWER(COALESCE(a.course, '')) LIKE '%vedic%'";
         }
-        $seen[$id] = true;
-        $students[] = $row;
+        if ($filterQ !== '') {
+            $whereSql .= " AND (
+                LOWER(CONCAT_WS(' ', a.first_name, a.middle_name, a.last_name)) LIKE ?
+                OR LOWER(COALESCE(a.registration_id, '')) LIKE ?
+                OR LOWER(COALESCE(a.roll_no, '')) LIKE ?
+                OR LOWER(COALESCE(a.course, '')) LIKE ?
+                OR LOWER(COALESCE(atc.name, '')) LIKE ?
+            )";
+            $like = '%' . mb_strtolower($filterQ) . '%';
+            array_push($params, $like, $like, $like, $like, $like);
+        }
+
+        $countSql = "SELECT COUNT(*) FROM admissions a
+            LEFT JOIN courses c ON c.course_name = a.course
+            LEFT JOIN atc_centers atc ON atc.id = a.atc_id
+            WHERE $whereSql";
+        $cStmt = $pdo->prepare($countSql);
+        $cStmt->execute($params);
+        $pager = paginationMeta((int)$cStmt->fetchColumn(), $pagerParams);
+
+        $sql = "
+            SELECT
+                a.id, a.atc_id, a.roll_no, a.registration_id,
+                a.first_name, a.middle_name, a.last_name, a.gender,
+                a.course, a.photo, COALESCE(a.ho_share_paid, 0) AS ho_share_paid,
+                c.course_type,
+                atc.name AS atc_name, atc.city AS atc_city, atc.atc_code
+            FROM admissions a
+            LEFT JOIN courses c ON c.course_name = a.course
+            LEFT JOIN atc_centers atc ON atc.id = a.atc_id
+            WHERE $whereSql
+            ORDER BY atc.name ASC, a.first_name ASC, a.last_name ASC, a.id DESC
+            LIMIT {$pager['per_page']} OFFSET {$pager['offset']}
+        ";
+        $st = $pdo->prepare($sql);
+        $st->execute($params);
+        $seen = [];
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+            $id = (int)($row['id'] ?? 0);
+            if ($id <= 0 || isset($seen[$id])) {
+                continue;
+            }
+            if (!isStrictAbacusVedicAdmission($row['course_type'] ?? null, $row['course'] ?? null)) {
+                continue;
+            }
+            $seen[$id] = true;
+            $students[] = $row;
+        }
     }
 } catch (Exception $e) {
     $students = [];
@@ -463,10 +481,12 @@ $filterQs = http_build_query(array_filter([
                     <div class="av-panel-head">
                         <div>
                             <h3>Abacus &amp; Vedic Maths students</h3>
-                            <p><?= count($rows) ?> result<?= count($rows) === 1 ? '' : 's' ?> with current filters</p>
+                            <p><?= $requireAtcOrSearch ? 'Select an ATC or search to load students' : ((int)($pager['total'] ?? 0) . ' match · showing page ' . (int)($pager['page'] ?? 1)) ?></p>
                         </div>
                     </div>
-                    <?php if (empty($rows)): ?>
+                    <?php if ($requireAtcOrSearch): ?>
+                        <div class="av-empty">Choose an ATC (recommended) or enter a search, then Apply — avoids loading every Abacus/Vedic student portal-wide.</div>
+                    <?php elseif (empty($rows)): ?>
                         <div class="av-empty">No Abacus / Vedic Maths students found for these filters.</div>
                     <?php else: ?>
                         <div class="av-row-head">
@@ -548,6 +568,7 @@ $filterQs = http_build_query(array_filter([
                             </div>
                         <?php endforeach; ?>
                         </div>
+                        <?= renderPagination($pager, 'students') ?>
                     <?php endif; ?>
                 </div>
             </div>

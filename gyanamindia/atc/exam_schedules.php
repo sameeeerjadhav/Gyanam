@@ -129,7 +129,7 @@ function examScheduleResultLabel(array $sub): string
 function examSchedulePortalOutcomes(PDO $pdo, int $atcId, array $students): array
 {
     $outcomes = [];
-    if (!function_exists('examIntegrationReady') || !examIntegrationReady() || !function_exists('fetchAllExamResultsComplete')) {
+    if (!function_exists('examIntegrationReady') || !examIntegrationReady()) {
         return $outcomes;
     }
     $byReg = [];
@@ -144,10 +144,19 @@ function examSchedulePortalOutcomes(PDO $pdo, int $atcId, array $students): arra
     if ($byReg === []) {
         return $outcomes;
     }
+    $atcCode = '';
+    $atcName = '';
     try {
-        $res = fetchAllExamResultsComplete();
-        $subs = (!empty($res['success']) && !empty($res['data']['submissions']) && is_array($res['data']['submissions']))
-            ? $res['data']['submissions'] : [];
+        $m = $pdo->prepare('SELECT atc_code, name FROM atc_centers WHERE id = ? LIMIT 1');
+        $m->execute([$atcId]);
+        $row = $m->fetch(PDO::FETCH_ASSOC) ?: [];
+        $atcCode = trim((string)($row['atc_code'] ?? ''));
+        $atcName = trim((string)($row['name'] ?? ''));
+    } catch (Throwable $e) {}
+    try {
+        $subs = function_exists('fetchExamSubmissionsForCentre')
+            ? fetchExamSubmissionsForCentre($atcCode, $atcName)
+            : [];
         foreach ($subs as $sub) {
             if (!is_array($sub) || (function_exists('examSubmissionIsDemo') && examSubmissionIsDemo($sub))) {
                 continue;

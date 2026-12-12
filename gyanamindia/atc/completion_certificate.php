@@ -30,9 +30,60 @@ try {
     $atcDetails = $s->fetch(PDO::FETCH_ASSOC) ?: [];
 } catch (Exception $e) {}
 
-// Fetch all active students with has_photo, share_paid, and exam_passed flags
-$students = [];
+$atcCode = trim((string)($atcDetails['atc_code'] ?? ''));
+$searchFilter = trim((string)($_GET['q'] ?? ''));
+$pagerParams = paginationParams(25);
+
+// Centre-scoped pass map (cached) — avoids full exam API dump every request
+$examPassByAdm = function_exists('atcMainExamPassAdmissionMap')
+    ? atcMainExamPassAdmissionMap($pdo, (int)$atcId, $atcCode)
+    : [];
+
+// KPI counts via SQL (not full PHP array scans)
+$totalStudents = 0;
+$readyCount = 0;
+$noPhotoCount = 0;
+$unpaidCount = 0;
+$examPassedCount = 0;
 try {
+    $cntStmt = $pdo->prepare("
+        SELECT
+            COUNT(*) AS total_students,
+            SUM(CASE WHEN a.photo IS NULL OR TRIM(a.photo) = '' THEN 1 ELSE 0 END) AS no_photo,
+            SUM(CASE WHEN (
+                SELECT COUNT(*) FROM share_payments sp
+                WHERE sp.atc_id = a.atc_id AND sp.status = 'Completed'
+                  AND JSON_CONTAINS(sp.student_ids, CAST(a.id AS JSON), '$')
+            ) = 0 THEN 1 ELSE 0 END) AS unpaid
+        FROM admissions a
+        WHERE a.atc_id = ? AND a.status = 'Active'
+    ");
+    $cntStmt->execute([(int)$atcId]);
+    $cntRow = $cntStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+    $totalStudents = (int)($cntRow['total_students'] ?? 0);
+    $noPhotoCount = (int)($cntRow['no_photo'] ?? 0);
+    $unpaidCount = (int)($cntRow['unpaid'] ?? 0);
+    $examPassedCount = count($examPassByAdm);
+} catch (Exception $e) {}
+
+// Page of students
+$students = [];
+$listWhere = 'a.atc_id = ? AND a.status = \'Active\'';
+$listParams = [(int)$atcId];
+if ($searchFilter !== '') {
+    $listWhere .= " AND (
+        CONCAT(a.first_name,' ',COALESCE(a.middle_name,''),' ',a.last_name) LIKE ?
+        OR a.roll_no LIKE ? OR a.registration_id LIKE ? OR a.course LIKE ?
+    )";
+    $like = '%' . $searchFilter . '%';
+    $listParams = array_merge($listParams, [$like, $like, $like, $like]);
+}
+try {
+    $countList = $pdo->prepare("SELECT COUNT(*) FROM admissions a WHERE $listWhere");
+    $countList->execute($listParams);
+    $listTotal = (int)$countList->fetchColumn();
+    $pager = paginationMeta($listTotal, $pagerParams);
+
     $stmt = $pdo->prepare("
         SELECT
             a.id, a.roll_no, a.registration_id,
@@ -48,63 +99,60 @@ try {
             COALESCE(es.exam_status, '') AS exam_status
         FROM admissions a
         LEFT JOIN exam_schedules es ON es.admission_id = a.id AND es.atc_id = a.atc_id
-        WHERE a.atc_id = ? AND a.status = 'Active'
+        WHERE $listWhere
         ORDER BY a.roll_no ASC
+        LIMIT {$pager['per_page']} OFFSET {$pager['offset']}
     ");
-    $stmt->execute([$atcId]);
+    $stmt->execute($listParams);
     $students = $stmt->fetchAll(PDO::FETCH_ASSOC);
-} catch (Exception $e) {}
-
-// Exam pass map from Exam Portal (authoritative when connected)
-$examPassIds = [];
-$atcCode = trim((string)($atcDetails['atc_code'] ?? ''));
-if ($atcCode !== '' && function_exists('examIntegrationReady') && examIntegrationReady()) {
-    $res = fetchAllExamResultsComplete();
-    if ($res['success'] && !empty($res['data']['submissions'])) {
-        foreach ($res['data']['submissions'] as $sub) {
-            if (($sub['centre_name'] ?? '') !== $atcCode) {
-                continue;
-            }
-            $rec = examSubmissionPassRecord($sub);
-            if ($rec) {
-                $examPassIds[$rec['identifier']] = true;
-            }
-        }
-    }
+} catch (Exception $e) {
+    $pager = paginationMeta(0, $pagerParams);
 }
 
-// Annotate exam_passed flag
 foreach ($students as &$_s) {
-    $regKey = trim((string)($_s['registration_id'] ?? ''));
-    if ($regKey === '') {
-        $regKey = trim((string)($_s['roll_no'] ?? ''));
-    }
-    $passedPortal = $regKey !== '' && !empty($examPassIds[$regKey]);
-    $_s['exam_passed'] = ($passedPortal || ($_s['exam_status'] ?? '') === 'Passed') ? 1 : 0;
+    $_s['exam_passed'] = !empty($examPassByAdm[(int)$_s['id']]) || (($_s['exam_status'] ?? '') === 'Passed') ? 1 : 0;
 }
 unset($_s);
 
-$examPassByAdm = [];
+$pagePassMap = [];
 foreach ($students as $s) {
     if (!empty($s['exam_passed'])) {
-        $examPassByAdm[(int)$s['id']] = true;
+        $pagePassMap[(int)$s['id']] = true;
     }
 }
 $physCertStatus = admissionPhysicalCertificateStatusMap(
     $pdo,
     array_map(fn($s) => (int)$s['id'], $students),
-    $examPassByAdm
+    $pagePassMap
 );
 
-// Stats
-$totalStudents    = count($students);
-$readyCount       = count(array_filter($students, fn($s) => $s['has_photo'] && $s['share_paid'] && $s['exam_passed']));
-$noPhotoCount     = count(array_filter($students, fn($s) => !$s['has_photo']));
-$unpaidCount      = count(array_filter($students, fn($s) => !$s['share_paid']));
-$examPassedCount  = count(array_filter($students, fn($s) => $s['exam_passed']));
-$examNotPassed    = $totalStudents - $examPassedCount;
-$certReceivedCount = count(array_filter($physCertStatus, fn($st) => $st === 'received'));
-$certPendingCount  = count(array_filter($physCertStatus, fn($st) => $st === 'not_received'));
+// ATC-wide ready / physical-cert KPIs (pass map only — not every admission row)
+$readyCount = 0;
+$certReceivedCount = 0;
+$certPendingCount = 0;
+try {
+    $readyIds = array_keys($examPassByAdm);
+    if ($readyIds !== []) {
+        $ph = implode(',', array_fill(0, count($readyIds), '?'));
+        $rq = $pdo->prepare("
+            SELECT COUNT(*) FROM admissions a
+            WHERE a.atc_id = ? AND a.status = 'Active' AND a.id IN ($ph)
+              AND a.photo IS NOT NULL AND TRIM(a.photo) != ''
+              AND (
+                SELECT COUNT(*) FROM share_payments sp
+                WHERE sp.atc_id = a.atc_id AND sp.status = 'Completed'
+                  AND JSON_CONTAINS(sp.student_ids, CAST(a.id AS JSON), '$')
+              ) > 0
+        ");
+        $rq->execute(array_merge([(int)$atcId], $readyIds));
+        $readyCount = (int)$rq->fetchColumn();
+
+        $allPhys = admissionPhysicalCertificateStatusMap($pdo, $readyIds, $examPassByAdm);
+        $certReceivedCount = count(array_filter($allPhys, fn($st) => $st === 'received'));
+        $certPendingCount  = count(array_filter($allPhys, fn($st) => $st === 'not_received'));
+    }
+} catch (Exception $e) {}
+$examNotPassed = max(0, $totalStudents - $examPassedCount);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -286,13 +334,13 @@ a.btn-generate { text-decoration:none; }
         <!-- Toolbar -->
         <div class="cc-toolbar">
             <div class="cc-toolbar-title">
-                All Students
-                <span class="cc-count-badge" id="visCount"><?= $totalStudents ?> shown</span>
+                Students
+                <span class="cc-count-badge" id="visCount"><?= (int)($pager['total'] ?? 0) ?> match</span>
             </div>
-            <div class="cc-search">
+            <form class="cc-search" method="get" action="completion_certificate.php">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-                <input type="text" id="ccSearch" placeholder="Search by name, roll no, course…" autocomplete="off">
-            </div>
+                <input type="text" name="q" id="ccSearch" value="<?= htmlspecialchars($searchFilter) ?>" placeholder="Search by name, roll no, course…" autocomplete="off">
+            </form>
         </div>
 
         <!-- Table -->
@@ -390,6 +438,7 @@ a.btn-generate { text-decoration:none; }
                 <?php endif; ?>
                 </tbody>
             </table>
+            <?= renderPagination($pager ?? paginationMeta(0), 'students') ?>
         </div>
 
     </div><!-- /cc-wrap -->
@@ -397,24 +446,5 @@ a.btn-generate { text-decoration:none; }
 </div><!-- /dashboard-layout -->
 
 <script src="../assets/js/dashboard.js"></script>
-<script src="../assets/js/list-pager.js"></script>
-<script>
-const ccPager = initListPager({
-    rows: '#ccTable tbody tr',
-    mount: '.cc-table-wrap',
-    label: 'students',
-    match: function (row) {
-        const q = (document.getElementById('ccSearch')?.value || '').toLowerCase();
-        return row.textContent.toLowerCase().includes(q);
-    },
-    onApply: function (total) {
-        const badge = document.getElementById('visCount');
-        if (badge) badge.textContent = total + ' shown';
-    }
-});
-document.getElementById('ccSearch').addEventListener('input', function () {
-    ccPager.refresh(true);
-});
-</script>
 </body>
 </html>

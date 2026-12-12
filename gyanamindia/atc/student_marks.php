@@ -73,7 +73,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_save_atc_marks']
 
 $integrationReady = function_exists('examIntegrationReady') && examIntegrationReady();
 
-// ── Map ATC admissions (for internals + IT students without results yet) ─────
+$atcMeta = ['atc_code' => '', 'name' => ''];
+try {
+    $am = $pdo->prepare('SELECT atc_code, name FROM atc_centers WHERE id = ? LIMIT 1');
+    $am->execute([$atcId]);
+    $atcMeta = $am->fetch(PDO::FETCH_ASSOC) ?: $atcMeta;
+} catch (Exception $e) {}
+$atcCode = trim((string)($atcMeta['atc_code'] ?? ''));
+$atcName = trim((string)($atcMeta['name'] ?? ''));
+
+// ── Map ATC IT admissions only (SQL-filtered — no full student dump) ─────────
 $admByReg = []; // registration_id => admission row
 $ownIds = [];   // uppercased registration or roll => canonical key for this ATC only
 $admIds = [];
@@ -84,10 +93,14 @@ try {
         FROM admissions a
         LEFT JOIN courses c ON c.course_name = a.course AND c.status = 'Active'
         WHERE a.atc_id = ? AND a.status = 'Active'
+          AND UPPER(TRIM(COALESCE(c.course_type, ''))) = 'IT'
         ORDER BY a.first_name ASC, a.last_name ASC
     ");
     $st->execute([$atcId]);
     foreach ($st->fetchAll(PDO::FETCH_ASSOC) ?: [] as $a) {
+        if (!isGiitItCourse($a['course_type'] ?? null, $a['course'] ?? null)) {
+            continue;
+        }
         $reg = trim((string)($a['registration_id'] ?? ''));
         $roll = trim((string)($a['roll_no'] ?? ''));
         $canon = $reg !== '' ? $reg : $roll;
@@ -95,9 +108,6 @@ try {
             continue;
         }
         $a['login_id'] = $canon;
-        if (!isGiitItCourse($a['course_type'] ?? null, $a['course'] ?? null)) {
-            continue;
-        }
         $a['is_it'] = true;
         $admByReg[$canon] = $a;
         $admIds[] = (int)$a['id'];
@@ -132,14 +142,15 @@ $smBelongsToAtc = static function (array $row) use ($ownIds): ?string {
 };
 $marksMap = getAdmissionAtcMarksMap($pdo, $admIds);
 
-// ── Fetch marks from Exam Portal API ─────────────────────────────────────────
+// ── Fetch marks from Exam Portal (this ATC centre only, cached) ───────────────
 $examResults = [];
 $fetchError  = null;
 $passIndex = [];
-if ($integrationReady) {
-    $res = fetchAllExamResultsComplete();
-    if ($res['success']) {
-        $rawResults = $res['data']['submissions'] ?? [];
+if ($integrationReady && ($atcCode !== '' || $atcName !== '')) {
+    try {
+        $rawResults = function_exists('fetchExamSubmissionsForCentre')
+            ? fetchExamSubmissionsForCentre($atcCode, $atcName)
+            : [];
         foreach ($rawResults as $row) {
             if (!is_array($row) || $smBelongsToAtc($row) === null) {
                 continue;
@@ -149,23 +160,26 @@ if ($integrationReady) {
         if (function_exists('buildExamPassIndex')) {
             $passIndex = buildExamPassIndex($examResults);
         }
-    } else {
-        $fetchError = $res['error'] ?? 'Failed to fetch results.';
+    } catch (Throwable $e) {
+        $fetchError = 'Failed to fetch results.';
     }
 }
 
-// ── Also fetch from local exam_schedules for status merge ─────────────────────
+// ── Local exam_schedules for this ATC's IT students only ──────────────────────
 $localStatuses = [];
 try {
-    $ls = $pdo->prepare("SELECT es.admission_id, es.exam_status, es.exam_date,
-                                TRIM(CONCAT(a.first_name,' ',COALESCE(a.middle_name,''),' ',a.last_name)) AS student_name,
-                                a.roll_no, a.registration_id, a.course, a.photo, a.mobile
-                         FROM exam_schedules es
-                         JOIN admissions a ON a.id = es.admission_id
-                         WHERE es.atc_id = ? AND a.atc_id = ? AND a.status = 'Active'
-                         ORDER BY es.exam_date DESC");
-    $ls->execute([$atcId, $atcId]);
-    $localStatuses = $ls->fetchAll(PDO::FETCH_ASSOC);
+    if ($admIds !== []) {
+        $ph = implode(',', array_fill(0, count($admIds), '?'));
+        $ls = $pdo->prepare("SELECT es.admission_id, es.exam_status, es.exam_date,
+                                    TRIM(CONCAT(a.first_name,' ',COALESCE(a.middle_name,''),' ',a.last_name)) AS student_name,
+                                    a.roll_no, a.registration_id, a.course, a.photo, a.mobile
+                             FROM exam_schedules es
+                             JOIN admissions a ON a.id = es.admission_id
+                             WHERE es.atc_id = ? AND a.atc_id = ? AND a.id IN ($ph)
+                             ORDER BY es.exam_date DESC");
+        $ls->execute(array_merge([$atcId, $atcId], $admIds));
+        $localStatuses = $ls->fetchAll(PDO::FETCH_ASSOC);
+    }
 } catch (Exception $e) {}
 
 // ── Build flat results array ──────────────────────────────────────────────────
@@ -526,6 +540,11 @@ if ($marksFilter === 'complete') {
 }
 $grouped = array_values($grouped);
 
+// Server-side page of the filtered list (client pager only hid rows — still paid full load cost)
+$pagerParams = paginationParams(25);
+$pager = paginationMeta(count($grouped), $pagerParams);
+$groupedPage = array_slice($grouped, $pager['offset'], $pager['per_page']);
+
 $smQs = static function (array $overrides = []) use ($courseFilter, $resultFilter, $marksFilter, $typeFilter, $searchFilter): string {
     $p = [
         'course' => $courseFilter,
@@ -545,12 +564,13 @@ $smQs = static function (array $overrides = []) use ($courseFilter, $resultFilte
         if ($k === 'marks' && $v === 'all') continue;
         if ($k === 'type' && $v === 'all') continue;
         if ($k === 'q' && $v === '') continue;
+        if ($k === 'page' && (int)$v <= 1) continue;
         $out[$k] = $v;
     }
     return $out ? ('?' . http_build_query($out)) : '?';
 };
 
-// Stats (count unique students in current filtered view)
+// Stats (count unique students in current filtered view — full filter set, not just page)
 $totalStudents = count($grouped);
 $passedStudents = count(array_filter($grouped, fn($g) => strtolower((string)($g['latest_result'] ?? '')) === 'passed'));
 $failedStudents = count(array_filter($grouped, fn($g) => strtolower((string)($g['latest_result'] ?? '')) === 'failed'));
@@ -826,7 +846,7 @@ $totalAttempts  = array_sum(array_column($grouped, 'total_attempts'));
                         </div>
                     </td></tr>
                 <?php else: ?>
-                    <?php foreach ($grouped as $i => $g):
+                    <?php foreach ($groupedPage as $i => $g):
                         $hasPhoto = !empty($g['photo']);
                         $photoSrc = '';
                         if ($hasPhoto) {
@@ -1004,6 +1024,7 @@ $totalAttempts  = array_sum(array_column($grouped, 'total_attempts'));
                 </tbody>
             </table>
             </div>
+            <?= renderPagination($pager, 'students') ?>
         </div>
 
         <?php endif; ?>
@@ -1013,7 +1034,6 @@ $totalAttempts  = array_sum(array_column($grouped, 'total_attempts'));
 </div>
 
 <script src="../assets/js/dashboard.js"></script>
-<script src="../assets/js/list-pager.js"></script>
 <script>
 function saveInternalMarks(e, admissionId) {
     e.preventDefault();
@@ -1069,24 +1089,6 @@ function toggleSub(id, masterRow) {
     icon.textContent = isOpen ? '▸' : '▾';
 }
 
-const smPager = initListPager({
-    rows: '#smTable tbody tr.sm-master',
-    mount: '#smScroll',
-    label: 'students',
-    companion: function (row) {
-        const icon = row.querySelector('.sm-expand-icon');
-        const subId = icon && icon.id ? icon.id.replace('icon_', '') : '';
-        return subId ? document.getElementById(subId) : null;
-    },
-    match: function (row) {
-        const q = (document.getElementById('smSearch')?.value || '').toLowerCase().trim();
-        return !q || (row.dataset.search || '').includes(q);
-    }
-});
-const smSearchEl = document.getElementById('smSearch');
-if (smSearchEl) {
-    smSearchEl.addEventListener('input', function () { smPager.refresh(true); });
-}
 </script>
 </body>
 </html>

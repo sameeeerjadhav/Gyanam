@@ -3209,22 +3209,30 @@ function atcMainExamPassAdmissionMap(PDO $pdo, int $atcId, string $atcCode = '')
     }
 
     if ($atcCode !== '' && function_exists('examIntegrationReady') && examIntegrationReady()
-        && function_exists('fetchAllExamResultsComplete') && function_exists('examSubmissionPassRecord')) {
+        && function_exists('examSubmissionPassRecord')) {
         try {
-            $res = fetchAllExamResultsComplete();
-            if (!empty($res['success']) && !empty($res['data']['submissions'])) {
-                foreach ($res['data']['submissions'] as $sub) {
-                    if (($sub['centre_name'] ?? '') !== $atcCode) {
-                        continue;
-                    }
-                    $rec = examSubmissionPassRecord($sub);
-                    if (!$rec) {
-                        continue;
-                    }
-                    $key = strtoupper(trim((string)($rec['identifier'] ?? '')));
-                    if ($key !== '' && isset($byReg[$key])) {
-                        $map[$byReg[$key]] = true;
-                    }
+            if (function_exists('fetchExamSubmissionsForCentre')) {
+                $subs = fetchExamSubmissionsForCentre($atcCode);
+            } else {
+                $res = function_exists('fetchAllExamResultsComplete') ? fetchAllExamResultsComplete() : ['success' => false];
+                $subs = (!empty($res['success']) && !empty($res['data']['submissions']) && is_array($res['data']['submissions']))
+                    ? $res['data']['submissions'] : [];
+            }
+            foreach ($subs as $sub) {
+                if (!is_array($sub)) {
+                    continue;
+                }
+                $centre = trim((string)($sub['centre_name'] ?? ''));
+                if ($centre !== '' && strcasecmp($centre, $atcCode) !== 0) {
+                    continue;
+                }
+                $rec = examSubmissionPassRecord($sub);
+                if (!$rec) {
+                    continue;
+                }
+                $key = strtoupper(trim((string)($rec['identifier'] ?? '')));
+                if ($key !== '' && isset($byReg[$key])) {
+                    $map[$byReg[$key]] = true;
                 }
             }
         } catch (Throwable $e) {

@@ -342,7 +342,7 @@ $atcDetails = $stmt->fetch(PDO::FETCH_ASSOC);
 $examOutcome = [];
 $atcCode = trim((string)($atcDetails['atc_code'] ?? ''));
 $atcName = trim((string)($atcDetails['name'] ?? ''));
-if (function_exists('examIntegrationReady') && examIntegrationReady() && function_exists('fetchAllExamResultsComplete')) {
+if (function_exists('examIntegrationReady') && examIntegrationReady() && function_exists('fetchExamSubmissionsForCentre')) {
     $byReg = [];
     foreach ($students as $s) {
         $reg = strtoupper(trim((string)($s['registration_id'] ?? '')));
@@ -354,15 +354,9 @@ if (function_exists('examIntegrationReady') && examIntegrationReady() && functio
         }
     }
     try {
-        $res = fetchAllExamResultsComplete();
-        $subs = (!empty($res['success']) && !empty($res['data']['submissions']) && is_array($res['data']['submissions']))
-            ? $res['data']['submissions'] : [];
+        $subs = fetchExamSubmissionsForCentre($atcCode, $atcName);
         foreach ($subs as $sub) {
             if (!is_array($sub) || (function_exists('examSubmissionIsDemo') && examSubmissionIsDemo($sub))) {
-                continue;
-            }
-            $centre = trim((string)($sub['centre_name'] ?? ''));
-            if ($centre !== '' && strcasecmp($centre, $atcCode) !== 0 && strcasecmp($centre, $atcName) !== 0) {
                 continue;
             }
             $ident = strtoupper(trim((string)($sub['student']['identifier'] ?? ($sub['identifier'] ?? ''))));

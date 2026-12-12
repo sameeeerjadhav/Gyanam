@@ -95,8 +95,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade']))
 }
 
 $paidMap = getHoSharePaidAdmissionIds($pdo, $atcId);
+$searchFilter = trim((string)($_GET['q'] ?? ''));
+$pagerParams = paginationParams(25);
+$avWhere = "
+    a.atc_id = ?
+    AND a.status = 'Active'
+    AND (
+          LOWER(COALESCE(a.course, '')) LIKE '%abacus%'
+       OR LOWER(COALESCE(a.course, '')) LIKE '%vedic%'
+       OR LOWER(COALESCE(c.course_type, '')) LIKE '%abacus%'
+       OR LOWER(COALESCE(c.course_type, '')) LIKE '%vedic%'
+    )
+";
+$avParams = [$atcId];
+if ($searchFilter !== '') {
+    $avWhere .= " AND (
+        CONCAT(a.first_name,' ',COALESCE(a.middle_name,''),' ',a.last_name) LIKE ?
+        OR a.roll_no LIKE ? OR a.registration_id LIKE ? OR a.course LIKE ?
+    )";
+    $like = '%' . $searchFilter . '%';
+    $avParams = array_merge($avParams, [$like, $like, $like, $like]);
+}
+
 $students = [];
+$pager = paginationMeta(0, $pagerParams);
+$avTotalAll = 0;
 try {
+    $cStmt = $pdo->prepare("
+        SELECT COUNT(*) FROM admissions a
+        LEFT JOIN courses c ON c.course_name = a.course
+        WHERE $avWhere
+    ");
+    $cStmt->execute($avParams);
+    $avTotalAll = (int)$cStmt->fetchColumn();
+    $pager = paginationMeta($avTotalAll, $pagerParams);
+
     $st = $pdo->prepare("
         SELECT
             a.id, a.roll_no, a.registration_id,
@@ -106,17 +139,11 @@ try {
             c.course_type
         FROM admissions a
         LEFT JOIN courses c ON c.course_name = a.course
-        WHERE a.atc_id = ?
-          AND a.status = 'Active'
-          AND (
-                LOWER(COALESCE(a.course, '')) LIKE '%abacus%'
-             OR LOWER(COALESCE(a.course, '')) LIKE '%vedic%'
-             OR LOWER(COALESCE(c.course_type, '')) LIKE '%abacus%'
-             OR LOWER(COALESCE(c.course_type, '')) LIKE '%vedic%'
-          )
+        WHERE $avWhere
         ORDER BY a.first_name ASC, a.last_name ASC, a.id DESC
+        LIMIT {$pager['per_page']} OFFSET {$pager['offset']}
     ");
-    $st->execute([$atcId]);
+    $st->execute($avParams);
     $seen = [];
     foreach ($st->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
         $id = (int)($row['id'] ?? 0);
@@ -470,11 +497,11 @@ foreach ($rows as $r) {
                 </div>
 
                 <div class="av-kpi">
-                    <article><strong><?= count($rows) ?></strong><span>Students</span></article>
-                    <article><strong><?= $unpaidCount ?></strong><span>Need pay share</span></article>
-                    <article><strong><?= max(0, $sharePaidCount - $savedCount) ?></strong><span>Need grade</span></article>
-                    <article><strong><?= $awaitDispatchCount ?></strong><span>Awaiting HO</span></article>
-                    <article><strong><?= $readyCollectCount ?></strong><span>Ready to collect</span></article>
+                    <article><strong><?= (int)$avTotalAll ?></strong><span>Students</span></article>
+                    <article><strong><?= $unpaidCount ?></strong><span>Need pay share (page)</span></article>
+                    <article><strong><?= max(0, $sharePaidCount - $savedCount) ?></strong><span>Need grade (page)</span></article>
+                    <article><strong><?= $awaitDispatchCount ?></strong><span>Awaiting HO (page)</span></article>
+                    <article><strong><?= $readyCollectCount ?></strong><span>Ready to collect (page)</span></article>
                 </div>
 
                 <?php if ($flashOk !== ''): ?><div class="av-flash ok"><?= htmlspecialchars($flashOk) ?></div><?php endif; ?>
@@ -486,10 +513,10 @@ foreach ($rows as $r) {
                             <h3>Students &amp; grades</h3>
                             <p><?= htmlspecialchars($atc['name'] ?? '') ?> · <?= htmlspecialchars($defaultPlace !== '' ? $defaultPlace : '—') ?></p>
                         </div>
-                        <div class="av-search-wrap">
+                        <form class="av-search-wrap" method="get" action="abacus_vedic_certificate.php">
                             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-                            <input type="search" class="av-search" id="avSearch" placeholder="Search name, course or reg ID" autocomplete="off">
-                        </div>
+                            <input type="search" class="av-search" name="q" id="avSearch" value="<?= htmlspecialchars($searchFilter) ?>" placeholder="Search name, course or reg ID" autocomplete="off">
+                        </form>
                     </div>
 
                     <?php if (empty($rows)): ?>
@@ -578,6 +605,7 @@ foreach ($rows as $r) {
                             </div>
                         <?php endforeach; ?>
                         </div>
+                        <?= renderPagination($pager, 'students') ?>
                     <?php endif; ?>
                 </div>
             </div>
@@ -585,20 +613,5 @@ foreach ($rows as $r) {
     </main>
 </div>
 <script src="../assets/js/dashboard.js"></script>
-<script src="../assets/js/list-pager.js"></script>
-<script>
-const avPager = initListPager({
-    rows: '#avScroll .av-row',
-    mount: '#avScroll',
-    label: 'students',
-    match: function (row) {
-        const q = (document.getElementById('avSearch')?.value || '').trim().toLowerCase();
-        return !q || (row.dataset.search || '').indexOf(q) !== -1;
-    }
-});
-document.getElementById('avSearch')?.addEventListener('input', function () {
-    avPager.refresh(true);
-});
-</script>
 </body>
 </html>

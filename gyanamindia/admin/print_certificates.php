@@ -84,19 +84,37 @@ $filterCourse = trim($_GET['course']  ?? '');
 $filterSearch = trim($_GET['search']  ?? '');
 $filterMode   = trim($_GET['filter']  ?? ''); // print_pending = passed / pending print only
 
-// ── Try to pull passed student identifiers from exam portal ───────────────────
+// ── Exam pass index: centre-scoped when ATC selected; otherwise skip full dump ─
 $passedIdentifiers = [];
 $integrationReady  = function_exists('examIntegrationReady') && examIntegrationReady();
-if ($integrationReady) {
-    $res = fetchAllExamResultsComplete();
-    if ($res['success'] && isset($res['data']['submissions'])) {
-        $passedIdentifiers = buildExamPassIndex($res['data']['submissions']);
+$requireScopeHint = ($filterAtc <= 0 && $filterDlc <= 0 && $filterSearch === '' && $filterCourse === '');
+if ($integrationReady && !$requireScopeHint) {
+    if ($filterAtc > 0 && function_exists('buildExamPassIndexForCentre')) {
+        $atcCodeRow = '';
+        $atcNameRow = '';
+        foreach ($atcList as $ac) {
+            if ((int)$ac['id'] === $filterAtc) {
+                $atcCodeRow = trim((string)($ac['atc_code'] ?? ''));
+                $atcNameRow = trim((string)($ac['name'] ?? ''));
+                break;
+            }
+        }
+        $passedIdentifiers = buildExamPassIndexForCentre($atcCodeRow, $atcNameRow);
+    } elseif (function_exists('fetchAllExamResultsComplete')) {
+        // DLC / search scoped lists still need the pass index (cached ~3 min)
+        $res = fetchAllExamResultsComplete();
+        if ($res['success'] && isset($res['data']['submissions'])) {
+            $passedIdentifiers = buildExamPassIndex($res['data']['submissions']);
+        }
     }
 }
 
-// ── Fetch students ─────────────────────────────────────────────────────────────
-$where  = ['1=1'];
+// ── Fetch students (paged; require ATC/DLC/search/course to avoid full portal load) ─
+$where  = ['a.status = \'Active\''];
 $params = [];
+$pagerParams = paginationParams(50);
+$pager = paginationMeta(0, $pagerParams);
+$students = [];
 
 if ($filterAtc) {
     $where[] = 'a.atc_id = ?'; $params[] = $filterAtc;
@@ -111,24 +129,35 @@ if ($filterSearch !== '') {
     $s = "%$filterSearch%"; $params = array_merge($params, [$s, $s, $s]);
 }
 
-try {
-    $sql = "SELECT a.id, a.roll_no, a.registration_id,
-                   CONCAT(a.first_name,' ',COALESCE(NULLIF(TRIM(a.middle_name),''),''),' ',a.last_name) AS student_name,
-                   a.course, a.admission_date, a.photo, a.atc_id,
-                   c.course_type,
-                   atc.name AS atc_name, atc.atc_code,
-                   dlc.name AS dlc_name
-            FROM admissions a
+if (!$requireScopeHint) {
+    try {
+        $whereSql = implode(' AND ', $where);
+        $countSql = "SELECT COUNT(*) FROM admissions a
             LEFT JOIN atc_centers atc ON atc.id = a.atc_id
-            LEFT JOIN dlc_offices dlc ON dlc.id = atc.dlc_id
-            LEFT JOIN courses c ON c.course_name = a.course AND c.status = 'Active'
-            WHERE " . implode(' AND ', $where) . "
-            ORDER BY a.admission_date DESC, student_name ASC";
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute($params);
-    $students = $stmt->fetchAll(PDO::FETCH_ASSOC);
-} catch (Exception $e) {
-    $students = [];
+            WHERE $whereSql";
+        $cStmt = $pdo->prepare($countSql);
+        $cStmt->execute($params);
+        $pager = paginationMeta((int)$cStmt->fetchColumn(), $pagerParams);
+
+        $sql = "SELECT a.id, a.roll_no, a.registration_id,
+                       CONCAT(a.first_name,' ',COALESCE(NULLIF(TRIM(a.middle_name),''),''),' ',a.last_name) AS student_name,
+                       a.course, a.admission_date, a.photo, a.atc_id,
+                       c.course_type,
+                       atc.name AS atc_name, atc.atc_code,
+                       dlc.name AS dlc_name
+                FROM admissions a
+                LEFT JOIN atc_centers atc ON atc.id = a.atc_id
+                LEFT JOIN dlc_offices dlc ON dlc.id = atc.dlc_id
+                LEFT JOIN courses c ON c.course_name = a.course AND c.status = 'Active'
+                WHERE $whereSql
+                ORDER BY a.admission_date DESC, student_name ASC
+                LIMIT {$pager['per_page']} OFFSET {$pager['offset']}";
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $students = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        $students = [];
+    }
 }
 
 $marksMap = getAdmissionAtcMarksMap($pdo, array_column($students, 'id'));
@@ -177,18 +206,24 @@ foreach ($students as &$s) {
 }
 unset($s);
 
-// Already-issued certificate map (for print-pending filter)
+// Already-issued certificate map — only for students on this page
 $issuedRegIds = [];
 try {
     if (function_exists('ensureIssuedCertificatesTable')) {
         ensureIssuedCertificatesTable($pdo);
     }
-    foreach ($pdo->query('SELECT reg_id, admission_id FROM issued_certificates')->fetchAll(PDO::FETCH_ASSOC) as $ic) {
-        if (!empty($ic['reg_id'])) {
-            $issuedRegIds[trim((string)$ic['reg_id'])] = true;
-        }
-        if (!empty($ic['admission_id'])) {
-            $issuedRegIds['AID:' . (int)$ic['admission_id']] = true;
+    $pageIds = array_values(array_filter(array_map(static fn($s) => (int)$s['id'], $students)));
+    if ($pageIds !== []) {
+        $ph = implode(',', array_fill(0, count($pageIds), '?'));
+        $icStmt = $pdo->prepare("SELECT reg_id, admission_id FROM issued_certificates WHERE admission_id IN ($ph)");
+        $icStmt->execute($pageIds);
+        foreach ($icStmt->fetchAll(PDO::FETCH_ASSOC) as $ic) {
+            if (!empty($ic['reg_id'])) {
+                $issuedRegIds[trim((string)$ic['reg_id'])] = true;
+            }
+            if (!empty($ic['admission_id'])) {
+                $issuedRegIds['AID:' . (int)$ic['admission_id']] = true;
+            }
         }
     }
 } catch (Exception $e) {}
@@ -200,7 +235,7 @@ foreach ($students as &$s) {
 unset($s);
 
 if ($filterMode === 'print_pending') {
-    // Prefer exam-passed & not issued; IT also needs ATC marks
+    // Prefer exam-passed & not issued; IT also needs ATC marks (applied on current page)
     $students = array_values(array_filter($students, function ($s) use ($integrationReady) {
         if (!empty($s['cert_issued'])) {
             return false;
@@ -212,7 +247,7 @@ if ($filterMode === 'print_pending') {
     }));
 }
 
-$totalStudents = count($students);
+$totalStudents = $requireScopeHint ? 0 : (int)($pager['total'] ?? count($students));
 $passedCount   = count(array_filter($students, fn($s) => $s['exam_passed']));
 $printReadyCount = count(array_filter($students, fn($s) => !empty($s['print_ready'])));
 $returnQs = http_build_query(array_filter([
@@ -221,6 +256,7 @@ $returnQs = http_build_query(array_filter([
     'course' => $filterCourse !== '' ? $filterCourse : null,
     'search' => $filterSearch !== '' ? $filterSearch : null,
     'filter' => $filterMode !== '' ? $filterMode : null,
+    'page' => (($pager['page'] ?? 1) > 1) ? $pager['page'] : null,
 ]));
 ?>
 <!DOCTYPE html>
@@ -431,19 +467,21 @@ $returnQs = http_build_query(array_filter([
 
         <!-- Info bar -->
         <div class="info-bar">
-            <span class="info-bar-left"><?= $totalStudents ?> student<?= $totalStudents !== 1 ? 's' : '' ?> listed — <?= $printReadyCount ?> ready to print</span>
-            <?php if (!$integrationReady): ?>
+            <span class="info-bar-left"><?= $totalStudents ?> student<?= $totalStudents !== 1 ? 's' : '' ?> match — <?= $printReadyCount ?> ready on this page</span>
+            <?php if ($requireScopeHint): ?>
+            <span class="info-notice">Select an ATC, DLC, course, or search before loading students (avoids scanning the whole portal).</span>
+            <?php elseif (!$integrationReady): ?>
             <span class="info-notice">⚠️ Exam portal not connected — pass status unavailable. Certificates can still be printed manually.</span>
             <?php endif; ?>
         </div>
 
         <!-- Table -->
-        <?php if (empty($students)): ?>
+        <?php if ($requireScopeHint || empty($students)): ?>
         <div class="cert-table-wrap">
             <div class="empty-state">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-                <div class="empty-title">No students found</div>
-                <div class="empty-sub">Try adjusting filters or search to find students.</div>
+                <div class="empty-title"><?= $requireScopeHint ? 'Choose a filter to begin' : 'No students found' ?></div>
+                <div class="empty-sub"><?= $requireScopeHint ? 'Pick an ATC (recommended) or DLC / course / search, then Apply.' : 'Try adjusting filters or search to find students.' ?></div>
             </div>
         </div>
         <?php else: ?>
@@ -588,6 +626,7 @@ $returnQs = http_build_query(array_filter([
                 <?php endforeach; ?>
                 </tbody>
             </table>
+            <?= renderPagination($pager, 'students') ?>
         </div>
         <?php endif; ?>
 

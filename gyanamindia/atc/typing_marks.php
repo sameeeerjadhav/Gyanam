@@ -53,22 +53,68 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_typing_marks']))
     }
 }
 
+$searchFilter = trim((string)($_GET['q'] ?? ''));
+$pagerParams = paginationParams(25);
+$typingWhere = "
+    a.atc_id = ? AND a.status = 'Active'
+    AND (
+        LOWER(COALESCE(c.course_type, '')) LIKE '%typing%'
+        OR LOWER(COALESCE(a.course, '')) LIKE '%typing%'
+    )
+";
+$typingParams = [$atcId];
+if ($searchFilter !== '') {
+    $typingWhere .= " AND (
+        CONCAT(a.first_name,' ',COALESCE(a.middle_name,''),' ',a.last_name) LIKE ?
+        OR a.roll_no LIKE ? OR a.registration_id LIKE ? OR a.course LIKE ?
+    )";
+    $like = '%' . $searchFilter . '%';
+    $typingParams = array_merge($typingParams, [$like, $like, $like, $like]);
+}
+
 $students = [];
+$pager = paginationMeta(0, $pagerParams);
+$tmSavedAll = 0;
+$tmTotalAll = 0;
 try {
+    $countSql = "SELECT COUNT(*) FROM admissions a
+        LEFT JOIN courses c ON c.course_name = a.course AND c.status = 'Active'
+        WHERE $typingWhere";
+    $cStmt = $pdo->prepare($countSql);
+    $cStmt->execute($typingParams);
+    $tmTotalAll = (int)$cStmt->fetchColumn();
+    $pager = paginationMeta($tmTotalAll, $pagerParams);
+
     $st = $pdo->prepare("
         SELECT a.id, a.registration_id, a.roll_no, a.first_name, a.middle_name, a.last_name,
                a.course, c.course_type
         FROM admissions a
         LEFT JOIN courses c ON c.course_name = a.course AND c.status = 'Active'
-        WHERE a.atc_id = ? AND a.status = 'Active'
+        WHERE $typingWhere
         ORDER BY a.first_name ASC, a.last_name ASC
+        LIMIT {$pager['per_page']} OFFSET {$pager['offset']}
     ");
-    $st->execute([$atcId]);
+    $st->execute($typingParams);
     foreach ($st->fetchAll(PDO::FETCH_ASSOC) ?: [] as $s) {
         if (isTypingCourse($s['course_type'] ?? null, $s['course'] ?? null)) {
             $students[] = $s;
         }
     }
+
+    // KPI: saved marks across all typing students at this ATC (not just page)
+    $kpiStmt = $pdo->prepare("
+        SELECT COUNT(DISTINCT a.id)
+        FROM admissions a
+        LEFT JOIN courses c ON c.course_name = a.course AND c.status = 'Active'
+        INNER JOIN admission_typing_marks tm ON tm.admission_id = a.id
+        WHERE a.atc_id = ? AND a.status = 'Active'
+          AND (
+            LOWER(COALESCE(c.course_type, '')) LIKE '%typing%'
+            OR LOWER(COALESCE(a.course, '')) LIKE '%typing%'
+          )
+    ");
+    $kpiStmt->execute([$atcId]);
+    $tmSavedAll = (int)$kpiStmt->fetchColumn();
 } catch (Exception $e) {
     $students = [];
 }
@@ -159,16 +205,11 @@ foreach ($students as $s) {
         </header>
         <div class="page-content">
             <?php
-            $tmSaved = 0;
-            foreach ($rows as $r) {
-                if (!empty($r['complete'])) {
-                    $tmSaved++;
-                }
-            }
-            $tmPending = count($rows) - $tmSaved;
+            $tmSaved = $tmSavedAll;
+            $tmPending = max(0, $tmTotalAll - $tmSavedAll);
             ?>
             <div class="tm-kpi">
-                <div><strong><?= count($rows) ?></strong><span>Typing students</span></div>
+                <div><strong><?= (int)$tmTotalAll ?></strong><span>Typing students</span></div>
                 <div><strong><?= $tmSaved ?></strong><span>Marks saved</span></div>
                 <div><strong><?= $tmPending ?></strong><span>Marks pending</span></div>
             </div>
@@ -183,7 +224,9 @@ foreach ($students as $s) {
             <div class="tm-card">
                 <div class="tm-head">
                     <h3>Typing Statement of Marks</h3>
-                    <input type="search" class="tm-search" id="tmSearch" placeholder="Search name or reg ID" autocomplete="off">
+                    <form method="get" action="typing_marks.php" style="margin:0">
+                        <input type="search" class="tm-search" name="q" id="tmSearch" value="<?= htmlspecialchars($searchFilter) ?>" placeholder="Search name or reg ID" autocomplete="off">
+                    </form>
                 </div>
                 <?php if (empty($rows)): ?>
                     <div style="padding:2rem 1rem;color:#64748b;font-weight:600">No typing students found for this centre.</div>
@@ -209,7 +252,7 @@ foreach ($students as $s) {
                         $parts = typingMarksheetParticulars((int)$r['wpm'], (int)$r['kph']);
                     ?>
                         <tr data-search="<?= htmlspecialchars(mb_strtolower($r['name'] . ' ' . $r['reg_id'] . ' ' . $r['course'])) ?>">
-                            <td><?= $i + 1 ?></td>
+                            <td><?= (int)$pager['from'] + $i ?></td>
                             <td>
                                 <div class="tm-name"><?= htmlspecialchars($r['name']) ?></div>
                                 <div class="tm-sub"><?= htmlspecialchars($r['reg_id'] ?: ('#' . $r['id'])) ?> · <?= htmlspecialchars($r['course']) ?></div>
@@ -238,26 +281,12 @@ foreach ($students as $s) {
                     </tbody>
                 </table>
                 </div>
+                <?= renderPagination($pager, 'students') ?>
                 <?php endif; ?>
             </div>
         </div>
     </main>
 </div>
 <script src="../assets/js/dashboard.js"></script>
-<script src="../assets/js/list-pager.js"></script>
-<script>
-const tmPager = initListPager({
-    rows: '#tmTable tbody tr',
-    mount: '#tmScroll',
-    label: 'students',
-    match: function (row) {
-        const q = (document.getElementById('tmSearch')?.value || '').trim().toLowerCase();
-        return !q || (row.dataset.search || '').indexOf(q) !== -1;
-    }
-});
-document.getElementById('tmSearch')?.addEventListener('input', function () {
-    tmPager.refresh(true);
-});
-</script>
 </body>
 </html>

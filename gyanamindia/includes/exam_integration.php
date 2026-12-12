@@ -354,7 +354,7 @@ function fetchAllExamResultsComplete(int $perPage = 100): array
     }
 
     $completeKey = 'complete:' . $perPage;
-    $cachedComplete = examApi_cacheGet($completeKey, 90);
+    $cachedComplete = examApi_cacheGet($completeKey, 180);
     if ($cachedComplete !== null) {
         return $cachedComplete;
     }
@@ -401,6 +401,69 @@ function fetchAllExamResultsComplete(int $perPage = 100): array
     ];
     examApi_cacheSet($completeKey, $complete);
     return $complete;
+}
+
+/**
+ * Exam submissions for one ATC centre only (cached separately so list pages
+ * do not re-scan the full portal dump on every request).
+ *
+ * @return list<array<string,mixed>>
+ */
+function fetchExamSubmissionsForCentre(string $atcCode, string $atcName = '', int $ttlSeconds = 300): array
+{
+    $atcCode = trim($atcCode);
+    $atcName = trim($atcName);
+    if ($atcCode === '' && $atcName === '') {
+        return [];
+    }
+    if (!examIntegrationReady()) {
+        return [];
+    }
+
+    $cacheKey = 'centre_subs:v1:' . strtoupper($atcCode) . '|' . strtoupper($atcName);
+    $cached = examApi_cacheGet($cacheKey, $ttlSeconds);
+    if (is_array($cached) && array_key_exists('submissions', $cached) && is_array($cached['submissions'])) {
+        return $cached['submissions'];
+    }
+
+    $res = fetchAllExamResultsComplete();
+    $all = (!empty($res['success']) && !empty($res['data']['submissions']) && is_array($res['data']['submissions']))
+        ? $res['data']['submissions']
+        : [];
+
+    $filtered = [];
+    foreach ($all as $sub) {
+        if (!is_array($sub)) {
+            continue;
+        }
+        $centre = trim((string)($sub['centre_name'] ?? ''));
+        if ($centre === '') {
+            continue;
+        }
+        if ($atcCode !== '' && strcasecmp($centre, $atcCode) === 0) {
+            $filtered[] = $sub;
+            continue;
+        }
+        if ($atcName !== '' && strcasecmp($centre, $atcName) === 0) {
+            $filtered[] = $sub;
+        }
+    }
+
+    examApi_cacheSet($cacheKey, ['submissions' => $filtered]);
+    return $filtered;
+}
+
+/**
+ * Pass index for one ATC centre (wrapper around fetchExamSubmissionsForCentre).
+ *
+ * @return array<string, array{identifier:string,score:int,exam_date:string,exam_title:string,submitted_at:?string}>
+ */
+function buildExamPassIndexForCentre(string $atcCode, string $atcName = ''): array
+{
+    if (!function_exists('buildExamPassIndex')) {
+        return [];
+    }
+    return buildExamPassIndex(fetchExamSubmissionsForCentre($atcCode, $atcName));
 }
 
 /**
