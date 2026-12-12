@@ -407,7 +407,11 @@ $pageTitle = $atc['name'] ?? 'ATC Details';
                     </div>
                     <div>
                         <div class="detail-label">Password</div>
-                        <div class="detail-value mono" style="color:#0f172a"><?= htmlspecialchars((string)($atc['login_password'] ?: '—')) ?></div>
+                        <?php
+                        $lp = (string)($atc['login_password'] ?? '');
+                        $lpDisplay = $lp === '' ? '—' : (portalPasswordIsHashed($lp) ? '•••••••• (bcrypt)' : $lp);
+                        ?>
+                        <div class="detail-value mono" style="color:#0f172a"><?= htmlspecialchars($lpDisplay) ?></div>
                     </div>
                     <?php if ($trainingUser): ?>
                     <div>
@@ -416,7 +420,11 @@ $pageTitle = $atc['name'] ?? 'ATC Details';
                     </div>
                     <div>
                         <div class="detail-label">Training Password</div>
-                        <div class="detail-value mono" style="color:#0f172a"><?= htmlspecialchars((string)($trainingUser['password'] ?: '—')) ?></div>
+                        <?php
+                        $tp = (string)($trainingUser['password'] ?? '');
+                        $tpDisplay = $tp === '' ? '—' : (portalPasswordIsHashed($tp) ? '•••••••• (bcrypt)' : $tp);
+                        ?>
+                        <div class="detail-value mono" style="color:#0f172a"><?= htmlspecialchars($tpDisplay) ?></div>
                     </div>
                     <?php endif; ?>
                     <div class="full">

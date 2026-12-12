@@ -50,7 +50,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 ");
                 $stmt->execute([
                     $_POST['username'],
-                    $_POST['password'],
+                    portalPasswordHash((string)$_POST['password']),
                     $_POST['name'],
                     $_POST['email'],
                     $_POST['mobile'],

@@ -26,8 +26,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     $stmt->execute([$_POST['email']]);
                     if ($stmt->fetch()) { echo json_encode(['success' => false, 'message' => 'Email already exists']); exit; }
                 }
+                $plainPass = (string)($_POST['password'] ?? '');
+                $passHash = portalPasswordHash($plainPass);
                 $stmt = $pdo->prepare("INSERT INTO users (username, password, role, name, email, mobile, date_of_birth, dlc_id, atc_id, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-                $stmt->execute([$_POST['username'], $_POST['password'], $_POST['role'], $_POST['name'], $_POST['email'] ?: null, $_POST['mobile'] ?: null, $_POST['date_of_birth'] ?: null, $_POST['dlc_id'] ?: null, $_POST['atc_id'] ?: null, $_POST['status']]);
+                $stmt->execute([$_POST['username'], $passHash, $_POST['role'], $_POST['name'], $_POST['email'] ?: null, $_POST['mobile'] ?: null, $_POST['date_of_birth'] ?: null, $_POST['dlc_id'] ?: null, $_POST['atc_id'] ?: null, $_POST['status']]);
 
                 // 🔄 Auto-sync to Exam Portal (fire-and-forget)
                 if (function_exists('syncPortalUserToExam') && in_array($_POST['role'], ['ATC CENTER', 'DLC Office'])) {
@@ -39,7 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     } elseif ($_POST['role'] === 'DLC Office' && !empty($_POST['dlc_id'])) {
                         $centreId = 'DLC' . $_POST['dlc_id'];
                     }
-                    syncPortalUserToExam($_POST['username'], $_POST['name'], $_POST['email'] ?: null, $_POST['password'], $_POST['role'], $centreId);
+                    syncPortalUserToExam($_POST['username'], $_POST['name'], $_POST['email'] ?: null, $plainPass, $_POST['role'], $centreId);
                 }
 
                 // 🎬 Auto-create Training login for this ATC
@@ -53,7 +55,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         if (!$chk->fetch()) {
                             $tName = $_POST['name'] . ' (Training)';
                             $pdo->prepare("INSERT INTO users (username, password, role, name, email, mobile, atc_id, status) VALUES (?, ?, 'Training', ?, ?, ?, ?, 'Active')")
-                                ->execute([$tUser, $tPass, $tName, $_POST['email'] ?: null, $_POST['mobile'] ?: null, $_POST['atc_id']]);
+                                ->execute([$tUser, portalPasswordHash($tPass), $tName, $_POST['email'] ?: null, $_POST['mobile'] ?: null, $_POST['atc_id']]);
                         }
                     }
                 }
@@ -71,7 +73,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 }
                 if (!empty($_POST['password'])) {
                     $stmt = $pdo->prepare("UPDATE users SET username=?, password=?, role=?, name=?, email=?, mobile=?, date_of_birth=?, dlc_id=?, atc_id=?, status=? WHERE id=?");
-                    $stmt->execute([$_POST['username'], $_POST['password'], $_POST['role'], $_POST['name'], $_POST['email'] ?: null, $_POST['mobile'] ?: null, $_POST['date_of_birth'] ?: null, $_POST['dlc_id'] ?: null, $_POST['atc_id'] ?: null, $_POST['status'], $_POST['id']]);
+                    $stmt->execute([$_POST['username'], portalPasswordHash((string)$_POST['password']), $_POST['role'], $_POST['name'], $_POST['email'] ?: null, $_POST['mobile'] ?: null, $_POST['date_of_birth'] ?: null, $_POST['dlc_id'] ?: null, $_POST['atc_id'] ?: null, $_POST['status'], $_POST['id']]);
                 } else {
                     $stmt = $pdo->prepare("UPDATE users SET username=?, role=?, name=?, email=?, mobile=?, date_of_birth=?, dlc_id=?, atc_id=?, status=? WHERE id=?");
                     $stmt->execute([$_POST['username'], $_POST['role'], $_POST['name'], $_POST['email'] ?: null, $_POST['mobile'] ?: null, $_POST['date_of_birth'] ?: null, $_POST['dlc_id'] ?: null, $_POST['atc_id'] ?: null, $_POST['status'], $_POST['id']]);
@@ -102,7 +104,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         if ($existing) {
                             if ($tPass) {
                                 $pdo->prepare("UPDATE users SET username=?,password=?,name=?,status='Active' WHERE id=?")
-                                    ->execute([$tUser,$tPass,$tName,$existing['id']]);
+                                    ->execute([$tUser, portalPasswordHash($tPass), $tName, $existing['id']]);
                             } else {
                                 $pdo->prepare("UPDATE users SET username=?,name=?,status='Active' WHERE id=?")
                                     ->execute([$tUser,$tName,$existing['id']]);
@@ -110,7 +112,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         } else {
                             if ($tPass) {
                                 $pdo->prepare("INSERT INTO users (username,password,role,name,email,mobile,atc_id,status) VALUES (?,?,'Training',?,?,?,?,'Active')")
-                                    ->execute([$tUser,$tPass,$tName,$_POST['email']?:null,$_POST['mobile']?:null,$_POST['atc_id']]);
+                                    ->execute([$tUser, portalPasswordHash($tPass), $tName, $_POST['email']?:null, $_POST['mobile']?:null, $_POST['atc_id']]);
                             }
                         }
                     }
@@ -149,7 +151,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 
             case 'reset_password':
                 $stmt = $pdo->prepare("UPDATE users SET password = ? WHERE id = ?");
-                $stmt->execute([$_POST['new_password'], $_POST['id']]);
+                $stmt->execute([portalPasswordHash((string)$_POST['new_password']), $_POST['id']]);
 
                 // 🔄 Sync new password to Exam Portal (fire-and-forget)
                 if (function_exists('syncPortalUserToExam')) {

@@ -2,6 +2,7 @@
 /**
  * Gyanam Portal — Authentication Handler
  * Handles POST login, CSRF validation, rate limiting, and secure session setup.
+ * Passwords: bcrypt only going forward; legacy plaintext upgraded on successful login.
  */
 require_once __DIR__ . '/config/db.php';
 require_once __DIR__ . '/includes/auth.php';
@@ -22,20 +23,22 @@ if (!validateCSRFToken($csrfToken)) {
     redirect('/index.php');
 }
 
-// Rate limiting
-if (isLoginLocked()) {
-    $_SESSION['login_error'] = 'Too many failed attempts. Please wait 60 seconds.';
+// Sanitize input early (needed for lockout key)
+$username = trim($_POST['username'] ?? '');
+$password = (string)($_POST['password'] ?? ''); // do not trim passwords
+$role     = trim($_POST['role'] ?? '');
+
+// Rate limiting (IP + username)
+if (isLoginLocked($username)) {
+    $secs = loginLockoutSecondsRemaining($username);
+    $mins = max(1, (int)ceil($secs / 60));
+    $_SESSION['login_error'] = 'Too many failed attempts. Please wait ' . $mins . ' minute' . ($mins === 1 ? '' : 's') . ' and try again.';
     redirect('/index.php');
 }
 
-// Sanitize input
-$username = trim($_POST['username'] ?? '');
-$password = trim($_POST['password'] ?? '');
-$role     = trim($_POST['role'] ?? '');
-
 // Validate input
 $validRoles = ['Admin', 'DLC Office', 'ATC CENTER', 'Training'];
-if (empty($username) || empty($password) || !in_array($role, $validRoles, true)) {
+if ($username === '' || $password === '' || !in_array($role, $validRoles, true)) {
     $_SESSION['login_error'] = 'Please fill in all fields and select a role.';
     redirect('/index.php');
 }
@@ -55,30 +58,41 @@ try {
     }
 
     if (!$user) {
-        recordFailedAttempt();
+        recordFailedAttempt($username);
         $_SESSION['login_error'] = 'Invalid username, password, or role.';
         redirect('/index.php');
     }
 
-    // Password verification — supports both bcrypt hashed and plaintext (legacy)
-    $passwordValid = false;
-    if (password_get_info($user['password'])['algo'] !== null && password_get_info($user['password'])['algo'] !== 0) {
-        // Bcrypt hashed password
-        $passwordValid = password_verify($password, $user['password']);
-    } else {
-        // Legacy plaintext comparison (for existing seeded data)
-        $passwordValid = ($password === $user['password']);
-    }
-
-    if (!$passwordValid) {
-        recordFailedAttempt();
+    $stored = (string)($user['password'] ?? '');
+    if (!portalPasswordVerify($password, $stored)) {
+        recordFailedAttempt($username);
         $_SESSION['login_error'] = 'Invalid username, password, or role.';
         redirect('/index.php');
+    }
+
+    // Upgrade legacy plaintext / outdated hashes to bcrypt immediately.
+    if (portalPasswordNeedsRehash($stored)) {
+        try {
+            $newHash = portalPasswordHash($password);
+            $up = $pdo->prepare('UPDATE users SET password = ? WHERE id = ? LIMIT 1');
+            $up->execute([$newHash, (int)$user['id']]);
+            // Keep ATC credential mirror in sync when present (store hash, not plaintext).
+            if (($user['role'] ?? '') === 'ATC CENTER' && !empty($user['atc_id'])) {
+                try {
+                    $pdo->prepare('UPDATE atc_centers SET login_password = ? WHERE id = ? LIMIT 1')
+                        ->execute([$newHash, (int)$user['atc_id']]);
+                } catch (Throwable $e) {
+                    // Non-fatal
+                }
+            }
+        } catch (Throwable $e) {
+            error_log('[login] password rehash failed for user ' . (int)$user['id'] . ': ' . $e->getMessage());
+        }
     }
 
     // Success — regenerate session ID to prevent fixation
     session_regenerate_id(true);
-    clearLoginAttempts();
+    clearLoginAttempts($username);
 
     // Clear CSRF token so a new one is generated
     unset($_SESSION['csrf_token']);

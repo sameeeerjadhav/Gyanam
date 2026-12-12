@@ -77,7 +77,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         ");
         $stmt->execute([
             $form['username'],
-            $password,
+            portalPasswordHash($password),
             $form['role'],
             $form['name'],
             $form['email'] !== '' ? $form['email'] : null,
@@ -111,7 +111,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $pdo->prepare("INSERT INTO users (username, password, role, name, email, mobile, atc_id, status) VALUES (?, ?, 'Training', ?, ?, ?, ?, 'Active')")
                         ->execute([
                             $tUser,
-                            $tPass,
+                            portalPasswordHash($tPass),
                             $tName,
                             $form['email'] !== '' ? $form['email'] : null,
                             $form['mobile'] !== '' ? $form['mobile'] : null,

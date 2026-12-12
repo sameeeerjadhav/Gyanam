@@ -31,15 +31,7 @@ function getProfilePageByRole(string $role): string
 
 function verifyUserPassword(string $plainPassword, string $storedPassword): bool
 {
-    $passwordInfo = password_get_info($storedPassword);
-    $isHashed = isset($passwordInfo['algo']) && $passwordInfo['algo'] !== null && $passwordInfo['algo'] !== 0;
-
-    if ($isHashed) {
-        return password_verify($plainPassword, $storedPassword);
-    }
-
-    // Legacy plaintext support for old seeded users.
-    return hash_equals($storedPassword, $plainPassword);
+    return portalPasswordVerify($plainPassword, $storedPassword);
 }
 
 $redirectUrl = getProfilePageByRole($userRole);
@@ -114,17 +106,17 @@ try {
             redirect($redirectUrl);
         }
 
-        $newPasswordHash = password_hash($newPassword, PASSWORD_DEFAULT);
+        $newPasswordHash = portalPasswordHash($newPassword);
         $updatePasswordStmt = $pdo->prepare('UPDATE users SET password = ? WHERE id = ?');
         $updatePasswordStmt->execute([$newPasswordHash, $userId]);
 
-        // Keep ATC center password in sync so Admin can still view it
+        // Keep ATC center credential mirror in sync (store bcrypt hash, never plaintext)
         if (strtoupper(trim((string)$userRole)) === 'ATC CENTER') {
             $atcIdForPass = intval($_SESSION['atc_id'] ?? ($user['atc_id'] ?? 0));
             if ($atcIdForPass > 0) {
                 try {
                     $pdo->prepare('UPDATE atc_centers SET login_password = ? WHERE id = ?')
-                        ->execute([$newPassword, $atcIdForPass]);
+                        ->execute([$newPasswordHash, $atcIdForPass]);
                 } catch (Exception $e) { /* non-fatal */ }
             }
         }

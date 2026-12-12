@@ -84,7 +84,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 ");
                 $stmt->execute([
                     trim($_POST['username']),
-                    password_hash($_POST['password'], PASSWORD_DEFAULT),
+                    portalPasswordHash((string)$_POST['password']),
                     trim($_POST['name']),
                     trim($_POST['email']   ?? ''),
                     trim($_POST['mobile']  ?? ''),
@@ -107,7 +107,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     exit;
                 }
                 $pdo->prepare("UPDATE users SET password=? WHERE id=? AND role='DLC Office'")
-                    ->execute([password_hash($np, PASSWORD_DEFAULT), $uid]);
+                    ->execute([portalPasswordHash((string)$np), $uid]);
                 echo json_encode(['success' => true, 'message' => 'Password updated successfully!']);
                 exit;
         }

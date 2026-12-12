@@ -439,14 +439,24 @@ $defaultExpiry = date('Y-m-d', strtotime('+1 year'));
                                 </div>
                                 <div class="atc-form-field">
                                     <label for="f_login_password">Password</label>
+                                    <?php
+                                    $storedLoginPass = (string)$v('login_password');
+                                    $showPassValue = '';
+                                    if (!$isEdit) {
+                                        $showPassValue = 'password';
+                                    } elseif ($storedLoginPass !== '' && !portalPasswordIsHashed($storedLoginPass)) {
+                                        // Legacy plaintext only — never prefill bcrypt hashes into the form
+                                        $showPassValue = $storedLoginPass;
+                                    }
+                                    ?>
                                     <input type="text" id="f_login_password" name="login_password" maxlength="100" autocomplete="off"
                                         <?= $isEdit ? '' : 'readonly style="background:#f8fafc;cursor:not-allowed"' ?>
-                                        value="<?= htmlspecialchars($isEdit ? $v('login_password') : 'password') ?>"
-                                        placeholder="<?= $isEdit ? 'Current password (editable to reset)' : 'password' ?>">
+                                        value="<?= htmlspecialchars($showPassValue) ?>"
+                                        placeholder="<?= $isEdit ? 'Leave blank to keep current password' : 'password' ?>">
                                     <?php if (!$isEdit): ?>
-                                    <div style="font-size:.72rem;color:#64748b;margin-top:.25rem">Temporary password: <strong>password</strong></div>
+                                    <div style="font-size:.72rem;color:#64748b;margin-top:.25rem">Temporary password: <strong>password</strong> (stored as bcrypt)</div>
                                     <?php else: ?>
-                                    <div style="font-size:.72rem;color:#64748b;margin-top:.25rem">Leave as-is to keep current password</div>
+                                    <div style="font-size:.72rem;color:#64748b;margin-top:.25rem">Leave blank to keep current password. Type a new one to reset (bcrypt).</div>
                                     <?php endif; ?>
                                 </div>
                             </div>

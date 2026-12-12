@@ -89,7 +89,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 }
 
                 $loginUser = $atcCode;
-                $loginPass = $tempPassword;
+                $loginPassPlain = $tempPassword;
+                $loginPassHash = portalPasswordHash($loginPassPlain);
 
                 // Ensure username (ATC code) is unique in users
                 $dupChk = $pdo->prepare("SELECT id FROM users WHERE username = ?");
@@ -101,14 +102,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 }
 
                 $pdo->prepare("UPDATE atc_centers SET atc_code = ?, login_username = ?, login_password = ? WHERE id = ?")
-                    ->execute([$atcCode, $loginUser, $loginPass, $newId]);
+                    ->execute([$atcCode, $loginUser, $loginPassHash, $newId]);
 
                 // Auto-create user account for ATC login
                 try {
                     $pdo->prepare("INSERT INTO users (username, password, role, name, email, mobile, atc_id, dlc_id, status) VALUES (?, ?, 'ATC CENTER', ?, ?, ?, ?, ?, 'Active')")
-                        ->execute([$loginUser, $loginPass, $_POST['contact_person'] ?: $_POST['name'], $_POST['email'] ?: null, $_POST['mobile'] ?: null, $newId, $_POST['dlc_id'] ?: null]);
+                        ->execute([$loginUser, $loginPassHash, $_POST['contact_person'] ?: $_POST['name'], $_POST['email'] ?: null, $_POST['mobile'] ?: null, $newId, $_POST['dlc_id'] ?: null]);
                     if (function_exists('syncPortalUserToExam')) {
-                        syncPortalUserToExam($loginUser, $_POST['contact_person'] ?: $_POST['name'], $_POST['email'] ?: null, $loginPass, 'ATC CENTER', $atcCode);
+                        syncPortalUserToExam($loginUser, $_POST['contact_person'] ?: $_POST['name'], $_POST['email'] ?: null, $loginPassPlain, 'ATC CENTER', $atcCode);
                     }
                 } catch (Exception $e) { /* user creation is non-fatal */
                 }
@@ -117,11 +118,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 if (!empty($_POST['create_training'])) {
                     $useSame = !empty($_POST['same_training_creds']);
                     $tUser = $useSame ? $loginUser : trim($_POST['training_username'] ?? '');
-                    $tPass = $useSame ? $loginPass : trim($_POST['training_password'] ?? '');
-                    if ($tUser && $tPass) {
+                    $tPassPlain = $useSame ? $loginPassPlain : trim($_POST['training_password'] ?? '');
+                    if ($tUser && $tPassPlain) {
                         try {
                             $pdo->prepare("INSERT INTO users (username, password, role, name, email, mobile, atc_id, status) VALUES (?, ?, 'Training', ?, ?, ?, ?, 'Active')")
-                                ->execute([$tUser, $tPass, ($_POST['contact_person'] ?: $_POST['name']) . ' (Training)', $_POST['email'] ?: null, $_POST['mobile'] ?: null, $newId]);
+                                ->execute([$tUser, portalPasswordHash($tPassPlain), ($_POST['contact_person'] ?: $_POST['name']) . ' (Training)', $_POST['email'] ?: null, $_POST['mobile'] ?: null, $newId]);
                         } catch (Exception $e) { /* non-fatal */ }
                     }
                 }
@@ -159,7 +160,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     'message'  => 'ATC Center added — Username: ' . $loginUser . ' | Temp password: password.' . $mailNote,
                     'atc_code' => $atcCode,
                     'username' => $loginUser,
-                    'password' => $loginPass,
+                    'password' => $loginPassPlain,
                     'welcome_email' => $mailResult,
                     'enquiry_id' => $enquiryId ?: null,
                 ]);
@@ -192,13 +193,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     } catch (Exception $e) { /* non-fatal */ }
                 }
                 $newLoginUser = $currentAtcCode; // username must equal ATC code
-                $newLoginPass = trim($_POST['login_password'] ?? '');
+                $postedPass = trim($_POST['login_password'] ?? '');
+                $curPassStmt = $pdo->prepare("SELECT login_password FROM atc_centers WHERE id = ?");
+                $curPassStmt->execute([$editId]);
+                $existingPass = (string)($curPassStmt->fetchColumn() ?: '');
 
-                // Keep existing password if the field was cleared
-                if ($newLoginPass === '') {
-                    $curPassStmt = $pdo->prepare("SELECT login_password FROM atc_centers WHERE id = ?");
-                    $curPassStmt->execute([$editId]);
-                    $newLoginPass = (string)($curPassStmt->fetchColumn() ?: '');
+                // Keep existing hash unless a new plaintext password was typed
+                $passwordChanged = false;
+                $plainForSync = null;
+                if ($postedPass === '' || $postedPass === $existingPass) {
+                    $storePass = $existingPass;
+                } else {
+                    $storePass = portalPasswordHash($postedPass);
+                    $passwordChanged = true;
+                    $plainForSync = $postedPass;
                 }
 
                 // Check username uniqueness if we are syncing/creating user
@@ -251,7 +259,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     $franchisePaidDate,
                     $franchisePayRef,
                     $newLoginUser,
-                    $newLoginPass !== '' ? $newLoginPass : null,
+                    $storePass !== '' ? $storePass : null,
                     $_POST['status'],
                     $editId
                 ]);
@@ -262,23 +270,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     $uChk->execute([$editId]);
                     $uId = $uChk->fetchColumn();
                     if ($uId) {
-                        if ($newLoginPass !== '') {
+                        if ($passwordChanged) {
                             $pdo->prepare("UPDATE users SET username=?, password=? WHERE id=?")
-                                ->execute([$newLoginUser, $newLoginPass, $uId]);
+                                ->execute([$newLoginUser, $storePass, $uId]);
                         } else {
                             $pdo->prepare("UPDATE users SET username=? WHERE id=?")
                                 ->execute([$newLoginUser, $uId]);
                         }
                     } else {
-                        $passForCreate = $newLoginPass !== '' ? $newLoginPass : 'password';
+                        $plainCreate = $passwordChanged ? $postedPass : 'password';
+                        $hashCreate = portalPasswordHash($plainCreate);
                         $pdo->prepare("INSERT INTO users (username, password, role, name, email, mobile, atc_id, dlc_id, status) VALUES (?, ?, 'ATC CENTER', ?, ?, ?, ?, ?, 'Active')")
-                            ->execute([$newLoginUser, $passForCreate, $_POST['contact_person'] ?: $_POST['name'], $_POST['email'] ?: null, $_POST['mobile'] ?: null, $editId, $_POST['dlc_id'] ?: null]);
-                        if ($newLoginPass === '') {
-                            $pdo->prepare("UPDATE atc_centers SET login_password = ? WHERE id = ?")->execute([$passForCreate, $editId]);
-                        }
+                            ->execute([$newLoginUser, $hashCreate, $_POST['contact_person'] ?: $_POST['name'], $_POST['email'] ?: null, $_POST['mobile'] ?: null, $editId, $_POST['dlc_id'] ?: null]);
+                        $pdo->prepare("UPDATE atc_centers SET login_password = ? WHERE id = ?")->execute([$hashCreate, $editId]);
+                        $plainForSync = $plainCreate;
                     }
                     if (function_exists('syncPortalUserToExam')) {
-                        syncPortalUserToExam($newLoginUser, $_POST['contact_person'] ?: $_POST['name'], $_POST['email'] ?: null, $newLoginPass !== '' ? $newLoginPass : null, 'ATC CENTER', $currentAtcCode);
+                        syncPortalUserToExam($newLoginUser, $_POST['contact_person'] ?: $_POST['name'], $_POST['email'] ?: null, $plainForSync, 'ATC CENTER', $currentAtcCode);
                     }
                 } catch (Exception $e) { /* non-fatal */
                 }
@@ -287,15 +295,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 if (!empty($_POST['create_training'])) {
                     $useSame = !empty($_POST['same_training_creds']);
                     $tUser = $useSame ? $newLoginUser : trim($_POST['training_username'] ?? '');
-                    $tPass = trim($_POST['training_password'] ?? '');
+                    $tPassPlain = trim($_POST['training_password'] ?? '');
                     if ($useSame) {
-                        if ($newLoginPass !== '') {
-                            $tPass = $newLoginPass;
-                        } else {
-                            $curPassStmt = $pdo->prepare("SELECT login_password FROM atc_centers WHERE id = ?");
-                            $curPassStmt->execute([$editId]);
-                            $tPass = (string)($curPassStmt->fetchColumn() ?: 'password');
-                        }
+                        // Only sync password when a new plaintext ATC password was set
+                        $tPassPlain = $passwordChanged ? $postedPass : '';
                     }
                     if ($tUser) {
                         try {
@@ -304,14 +307,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                             $existing = $chk->fetch(PDO::FETCH_ASSOC);
                             $tName = ($_POST['contact_person'] ?: $_POST['name']) . ' (Training)';
                             if ($existing) {
-                                if ($tPass) {
-                                    $pdo->prepare("UPDATE users SET username=?,password=?,name=?,status='Active' WHERE id=?")->execute([$tUser,$tPass,$tName,$existing['id']]);
+                                if ($tPassPlain !== '') {
+                                    $pdo->prepare("UPDATE users SET username=?,password=?,name=?,status='Active' WHERE id=?")
+                                        ->execute([$tUser, portalPasswordHash($tPassPlain), $tName, $existing['id']]);
                                 } else {
                                     $pdo->prepare("UPDATE users SET username=?,name=?,status='Active' WHERE id=?")->execute([$tUser,$tName,$existing['id']]);
                                 }
-                            } elseif ($tPass) {
+                            } elseif ($tPassPlain !== '') {
                                 $pdo->prepare("INSERT INTO users (username,password,role,name,email,mobile,atc_id,status) VALUES (?,?,'Training',?,?,?,?,'Active')")
-                                    ->execute([$tUser,$tPass,$tName,$_POST['email']?:null,$_POST['mobile']?:null,$editId]);
+                                    ->execute([$tUser, portalPasswordHash($tPassPlain), $tName, $_POST['email']?:null, $_POST['mobile']?:null, $editId]);
                             }
                         } catch (Exception $e) { /* non-fatal */ }
                     }
@@ -475,10 +479,10 @@ $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $atcCenters = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-// Build training user lookup (atc_id => {username, password})
+// Build training user lookup (atc_id => {username}) — never expose password hashes in UI/WhatsApp
 $trainingLookup = [];
 try {
-    $tStmt = $pdo->query("SELECT atc_id, username, password FROM users WHERE role='Training' AND status='Active'");
+    $tStmt = $pdo->query("SELECT atc_id, username FROM users WHERE role='Training' AND status='Active'");
     foreach ($tStmt as $t) {
         $trainingLookup[$t['atc_id']] = $t;
     }
@@ -548,7 +552,7 @@ try {
         try { $pdo->exec("ALTER TABLE atc_centers ADD COLUMN IF NOT EXISTS franchise_payment_mode VARCHAR(20) DEFAULT NULL"); } catch (Exception $e) {}
         try { $pdo->exec("ALTER TABLE atc_centers ADD COLUMN IF NOT EXISTS franchise_paid_date DATE DEFAULT NULL"); } catch (Exception $e) {}
         try { $pdo->exec("ALTER TABLE atc_centers ADD COLUMN IF NOT EXISTS login_username VARCHAR(100) DEFAULT NULL"); } catch (Exception $e) {}
-        try { $pdo->exec("ALTER TABLE atc_centers ADD COLUMN IF NOT EXISTS login_password VARCHAR(100) DEFAULT NULL"); } catch (Exception $e) {}
+        try { $pdo->exec("ALTER TABLE atc_centers ADD COLUMN IF NOT EXISTS login_password VARCHAR(255) DEFAULT NULL"); } catch (Exception $e) {}
         @file_put_contents($atcSchemaFlag, date('c') . "\n");
     }
 } catch (Exception $e) { /* non-fatal */ }
@@ -2502,8 +2506,14 @@ try {
                                                 <?php endforeach; ?>
                                                 <?php if (!empty($atc['mobile']) && !empty($atc['login_username'])): ?>
 
+                                                    <?php
+                                                    $waPass = (string)($atc['login_password'] ?? '');
+                                                    if ($waPass !== '' && portalPasswordIsHashed($waPass)) {
+                                                        $waPass = ''; // never send bcrypt hashes over WhatsApp
+                                                    }
+                                                    ?>
                                                     <button class="btn-act notify-wa"
-                                                        onclick="notifyATC('<?= htmlspecialchars($atc['mobile'], ENT_QUOTES) ?>', '<?= htmlspecialchars($atc['contact_person'] ?: $atc['name'], ENT_QUOTES) ?>', '<?= htmlspecialchars($atc['atc_code'] ?: date('Y') . str_pad($atc['id'], 5, '0', STR_PAD_LEFT), ENT_QUOTES) ?>', '<?= htmlspecialchars($atc['login_username'] ?? '', ENT_QUOTES) ?>', '<?= htmlspecialchars($atc['login_password'] ?? '', ENT_QUOTES) ?>', '<?= htmlspecialchars(($trainingLookup[$atc['id']]['username'] ?? ''), ENT_QUOTES) ?>', '<?= htmlspecialchars(($trainingLookup[$atc['id']]['password'] ?? ''), ENT_QUOTES) ?>')"
+                                                        onclick="notifyATC('<?= htmlspecialchars($atc['mobile'], ENT_QUOTES) ?>', '<?= htmlspecialchars($atc['contact_person'] ?: $atc['name'], ENT_QUOTES) ?>', '<?= htmlspecialchars($atc['atc_code'] ?: date('Y') . str_pad($atc['id'], 5, '0', STR_PAD_LEFT), ENT_QUOTES) ?>', '<?= htmlspecialchars($atc['login_username'] ?? '', ENT_QUOTES) ?>', '<?= htmlspecialchars($waPass, ENT_QUOTES) ?>', '<?= htmlspecialchars(($trainingLookup[$atc['id']]['username'] ?? ''), ENT_QUOTES) ?>', '')"
                                                         title="Send Credentials via WhatsApp">
                                                         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
                                                             fill="currentColor" style="width:14px;height:14px;">
@@ -2682,14 +2692,18 @@ try {
             if (!username) { showToast('No login credentials found for this ATC', 'error'); return; }
             const phone = '91' + mobile.replace(/\D/g, '').slice(-10);
             let trainingBlock = '';
-            if (trainUser && trainPass) {
+            if (trainUser) {
                 trainingBlock = `
 
 *Training Portal Login:*
-• Username: ${trainUser}
-• Password: ${trainPass}
+• Username: ${trainUser}` + (trainPass ? `
+• Password: ${trainPass}` : `
+• Password: same as set during onboarding (reset from Admin if needed)`) + `
 • Select "Training" on the login page`;
             }
+            const passLine = password
+                ? `• Temporary Password: *${password}*`
+                : `• Password: already set securely — reset from Admin Users if you need a new temporary password`;
             const msg = `*Welcome to Gyanam India!*
 
 Dear ${contactPerson},
@@ -2701,7 +2715,7 @@ Your *ATC Code / Username:* *${atcCode || username}*
 *ATC Login Details:*
 • Portal: https://portal.gyanamindia.com
 • Username: *${username}*
-• Temporary Password: *${password || 'password'}*
+${passLine}
 • On the login page, select *"ATC Login"*
 
 ⚠️ Please *change your password after first login* from your Profile section for security.
