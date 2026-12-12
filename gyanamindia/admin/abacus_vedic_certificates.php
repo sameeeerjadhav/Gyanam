@@ -53,6 +53,12 @@ $filterGrade = strtolower(trim((string)($src['grade_status'] ?? '')));
 if (!in_array($filterGrade, ['', 'saved', 'pending'], true)) {
     $filterGrade = '';
 }
+$filterReady = !empty($src['ready']) && (string)$src['ready'] === '1';
+if ($filterReady) {
+    // Ready to print = share paid + grade saved
+    $filterShare = 'paid';
+    $filterGrade = 'saved';
+}
 $filterQ = trim((string)($src['q'] ?? ''));
 
 function adminAbacusPhotoUrl(?string $photoRel): string
@@ -128,6 +134,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade']))
 }
 
 $paidMap = getHoSharePaidAdmissionIds($pdo, $filterAtcId > 0 ? $filterAtcId : null);
+$paidIds = array_values(array_map('intval', array_keys($paidMap)));
 
 $students = [];
 $pagerParams = paginationParams(50);
@@ -162,6 +169,35 @@ try {
             )";
             $like = '%' . mb_strtolower($filterQ) . '%';
             array_push($params, $like, $like, $like, $like, $like);
+        }
+        if ($filterReady || $filterGrade === 'saved') {
+            $whereSql .= " AND EXISTS (
+                SELECT 1 FROM admission_abacus_marks am
+                WHERE am.admission_id = a.id AND TRIM(COALESCE(am.grade, '')) <> ''
+            )";
+        }
+        if ($filterReady || $filterShare === 'paid') {
+            if ($paidIds !== []) {
+                $phPaid = implode(',', array_fill(0, count($paidIds), '?'));
+                $whereSql .= " AND (COALESCE(a.ho_share_paid, 0) = 1 OR a.id IN ($phPaid))";
+                $params = array_merge($params, $paidIds);
+            } else {
+                $whereSql .= ' AND COALESCE(a.ho_share_paid, 0) = 1';
+            }
+        } elseif ($filterShare === 'unpaid') {
+            if ($paidIds !== []) {
+                $phPaid = implode(',', array_fill(0, count($paidIds), '?'));
+                $whereSql .= " AND COALESCE(a.ho_share_paid, 0) = 0 AND a.id NOT IN ($phPaid)";
+                $params = array_merge($params, $paidIds);
+            } else {
+                $whereSql .= ' AND COALESCE(a.ho_share_paid, 0) = 0';
+            }
+        }
+        if ($filterGrade === 'pending') {
+            $whereSql .= " AND NOT EXISTS (
+                SELECT 1 FROM admission_abacus_marks am
+                WHERE am.admission_id = a.id AND TRIM(COALESCE(am.grade, '')) <> ''
+            )";
         }
 
         $countSql = "SELECT COUNT(*) FROM admissions a
@@ -218,17 +254,22 @@ foreach ($students as $s) {
     $photoUrl = adminAbacusPhotoUrl($s['photo'] ?? null);
     $sharePaid = !empty($s['ho_share_paid']) || isset($paidMap[$sid]);
     $complete = $saved !== null && ($saved['grade'] ?? '') !== '';
+    $levelOk = $level !== '';
+    $readyToPrint = $sharePaid && $complete && $levelOk;
 
-    if ($filterShare === 'paid' && !$sharePaid) {
+    if ($filterReady && !$readyToPrint) {
         continue;
     }
-    if ($filterShare === 'unpaid' && $sharePaid) {
+    if (!$filterReady && $filterShare === 'paid' && !$sharePaid) {
         continue;
     }
-    if ($filterGrade === 'saved' && !$complete) {
+    if (!$filterReady && $filterShare === 'unpaid' && $sharePaid) {
         continue;
     }
-    if ($filterGrade === 'pending' && $complete) {
+    if (!$filterReady && $filterGrade === 'saved' && !$complete) {
+        continue;
+    }
+    if (!$filterReady && $filterGrade === 'pending' && $complete) {
         continue;
     }
 
@@ -260,12 +301,14 @@ foreach ($students as $s) {
         'grade' => $saved['grade'] ?? '',
         'score' => $saved['score'] ?? null,
         'complete' => $complete,
-        'level_ok' => $level !== '',
+        'level_ok' => $levelOk,
         'share_paid' => $sharePaid,
+        'ready_to_print' => $readyToPrint,
     ];
 }
 $savedCount = 0;
 $paidCount = 0;
+$readyCount = 0;
 foreach ($rows as $r) {
     if (!empty($r['complete'])) {
         $savedCount++;
@@ -273,15 +316,11 @@ foreach ($rows as $r) {
     if (!empty($r['share_paid'])) {
         $paidCount++;
     }
+    if (!empty($r['ready_to_print'])) {
+        $readyCount++;
+    }
 }
-
-$filterQs = http_build_query(array_filter([
-    'atc_id' => $filterAtcId > 0 ? $filterAtcId : null,
-    'stream' => $filterStream !== '' ? $filterStream : null,
-    'share' => $filterShare !== '' ? $filterShare : null,
-    'grade_status' => $filterGrade !== '' ? $filterGrade : null,
-    'q' => $filterQ !== '' ? $filterQ : null,
-], static fn($v) => $v !== null && $v !== ''));
+$showPackBar = !$requireAtcOrSearch && $readyCount > 0 && $templateOk;
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -308,7 +347,18 @@ $filterQs = http_build_query(array_filter([
         }
         .av-hero h3 { margin: 0 0 .4rem; font-size: 1.15rem; font-weight: 800; }
         .av-hero p { margin: 0; font-size: .88rem; line-height: 1.55; font-weight: 600; max-width: none; opacity: 1; }
-        .av-kpi { display: grid; grid-template-columns: repeat(4, 1fr); gap: .85rem; margin-bottom: 1.1rem; }
+        .av-kpi { display: grid; grid-template-columns: repeat(5, 1fr); gap: .85rem; margin-bottom: 1.1rem; }
+        @media (max-width: 1100px) { .av-kpi { grid-template-columns: repeat(2, 1fr); } }
+        .av-bulk {
+            display: none; align-items: center; justify-content: space-between; gap: .85rem; flex-wrap: wrap;
+            margin: 0 0 1rem; padding: .85rem 1rem; border-radius: 14px;
+            background: #ecfdf5; border: 1px solid #a7f3d0;
+        }
+        .av-bulk.visible { display: flex; }
+        .av-bulk strong { font-weight: 800; color: #065f46; }
+        .av-bulk .av-btn { text-decoration: none; }
+        .av-check { width: 18px; height: 18px; accent-color: #0f766e; }
+        .av-row-head.has-check, .av-row.has-check { grid-template-columns: 34px 1.5fr .9fr .55fr .7fr .7fr .55fr .85fr 1.15fr; }
         .av-kpi article { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 1rem 1.1rem; width: 100%; }
         .av-kpi strong { display: block; font-size: 1.45rem; font-weight: 800; color: #0f172a; }
         .av-kpi span { display: block; margin-top: .3rem; font-size: .68rem; font-weight: 750; letter-spacing: .05em; text-transform: uppercase; color: #64748b; }
@@ -318,7 +368,7 @@ $filterQs = http_build_query(array_filter([
         .av-flash.warn { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; }
         .av-filters {
             display: grid;
-            grid-template-columns: repeat(5, minmax(140px, 1fr)) auto;
+            grid-template-columns: repeat(6, minmax(120px, 1fr)) auto;
             gap: .75rem; align-items: end;
             background: #fff; border: 1px solid #e2e8f0; border-radius: 16px;
             padding: 1rem 1.15rem; margin-bottom: 1rem; width: 100%;
@@ -424,6 +474,7 @@ $filterQs = http_build_query(array_filter([
                     <article><strong><?= count($rows) ?></strong><span>Students listed</span></article>
                     <article><strong><?= $paidCount ?></strong><span>Share paid</span></article>
                     <article><strong><?= $savedCount ?></strong><span>Grade saved</span></article>
+                    <article><strong><?= $readyCount ?></strong><span>Ready to print</span></article>
                     <article><strong><?= count($rows) - $savedCount ?></strong><span>Grade pending</span></article>
                 </div>
 
@@ -448,19 +499,26 @@ $filterQs = http_build_query(array_filter([
                         </select>
                     </div>
                     <div>
+                        <label for="ready">Print queue</label>
+                        <select name="ready" id="ready" onchange="document.getElementById('share').disabled=this.value==='1';document.getElementById('grade_status').disabled=this.value==='1';">
+                            <option value="" <?= !$filterReady ? 'selected' : '' ?>>All students</option>
+                            <option value="1" <?= $filterReady ? 'selected' : '' ?>>Ready to print</option>
+                        </select>
+                    </div>
+                    <div>
                         <label for="share">HO share</label>
-                        <select name="share" id="share">
-                            <option value="" <?= $filterShare === '' ? 'selected' : '' ?>>All</option>
-                            <option value="paid" <?= $filterShare === 'paid' ? 'selected' : '' ?>>Share paid</option>
-                            <option value="unpaid" <?= $filterShare === 'unpaid' ? 'selected' : '' ?>>Share unpaid</option>
+                        <select name="share" id="share" <?= $filterReady ? 'disabled' : '' ?>>
+                            <option value="" <?= !$filterReady && $filterShare === '' ? 'selected' : '' ?>>All</option>
+                            <option value="paid" <?= !$filterReady && $filterShare === 'paid' ? 'selected' : '' ?>>Share paid</option>
+                            <option value="unpaid" <?= !$filterReady && $filterShare === 'unpaid' ? 'selected' : '' ?>>Share unpaid</option>
                         </select>
                     </div>
                     <div>
                         <label for="grade_status">Grade</label>
-                        <select name="grade_status" id="grade_status">
-                            <option value="" <?= $filterGrade === '' ? 'selected' : '' ?>>All</option>
-                            <option value="saved" <?= $filterGrade === 'saved' ? 'selected' : '' ?>>Grade saved</option>
-                            <option value="pending" <?= $filterGrade === 'pending' ? 'selected' : '' ?>>Grade pending</option>
+                        <select name="grade_status" id="grade_status" <?= $filterReady ? 'disabled' : '' ?>>
+                            <option value="" <?= !$filterReady && $filterGrade === '' ? 'selected' : '' ?>>All</option>
+                            <option value="saved" <?= !$filterReady && $filterGrade === 'saved' ? 'selected' : '' ?>>Grade saved</option>
+                            <option value="pending" <?= !$filterReady && $filterGrade === 'pending' ? 'selected' : '' ?>>Grade pending</option>
                         </select>
                     </div>
                     <div>
@@ -479,24 +537,52 @@ $filterQs = http_build_query(array_filter([
                 <?php if ($flashOk !== ''): ?><div class="av-flash ok"><?= htmlspecialchars($flashOk) ?></div><?php endif; ?>
                 <?php if ($flashErr !== ''): ?><div class="av-flash err"><?= htmlspecialchars($flashErr) ?></div><?php endif; ?>
 
+                <?php if ($showPackBar): ?>
+                <form id="avPackForm" class="av-bulk visible" method="post" action="generate_abacus_vedic_print_pack.php" target="_blank">
+                    <?= csrfField() ?>
+                    <div>
+                        <strong id="avPackCount"><?= $readyCount ?> selected for pack</strong>
+                        <span style="display:block;margin-top:.2rem;font-size:.78rem;color:#047857;font-weight:600">Share paid + grade saved · max 40 per pack</span>
+                    </div>
+                    <div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
+                        <label style="display:inline-flex;align-items:center;gap:.4rem;font-size:.82rem;font-weight:700;color:#065f46;cursor:pointer">
+                            <input type="checkbox" class="av-check" id="avSelectAllReady" checked> Select all ready
+                        </label>
+                        <button type="submit" class="av-btn" name="preview" value="1">Preview pack</button>
+                        <button type="submit" class="av-btn" style="background:#0f766e">Download print pack</button>
+                        <?php if (!$filterReady): ?>
+                        <a class="av-btn ghost" href="abacus_vedic_certificates.php?<?= htmlspecialchars(http_build_query(array_filter(['atc_id' => $filterAtcId ?: null, 'stream' => $filterStream ?: null, 'q' => $filterQ ?: null, 'ready' => '1']))) ?>">Show Ready to print only</a>
+                        <?php endif; ?>
+                    </div>
+                </form>
+                <?php endif; ?>
+
                 <div class="av-panel">
                     <div class="av-panel-head">
                         <div>
                             <h3>Abacus &amp; Vedic Maths students</h3>
-                            <p><?= $requireAtcOrSearch ? 'Select an ATC or search to load students' : ((int)($pager['total'] ?? 0) . ' match · showing page ' . (int)($pager['page'] ?? 1)) ?></p>
+                            <p><?= $requireAtcOrSearch ? 'Select an ATC or search to load students' : ((int)($pager['total'] ?? 0) . ' match · showing page ' . (int)($pager['page'] ?? 1) . ($filterReady ? ' · Ready to print' : '')) ?></p>
                         </div>
                     </div>
                     <?php if ($requireAtcOrSearch): ?>
                         <div class="av-empty">Choose an ATC (recommended) or enter a search, then Apply — avoids loading every Abacus/Vedic student portal-wide.</div>
                     <?php elseif (empty($rows)): ?>
-                        <div class="av-empty">No Abacus / Vedic Maths students found for these filters.</div>
+                        <div class="av-empty"><?= $filterReady ? 'No students are ready to print for these filters (need share paid + grade saved).' : 'No Abacus / Vedic Maths students found for these filters.' ?></div>
                     <?php else: ?>
-                        <div class="av-row-head">
+                        <div class="av-row-head<?= $showPackBar ? ' has-check' : '' ?>">
+                            <?php if ($showPackBar): ?><div></div><?php endif; ?>
                             <div>Student</div><div>ATC</div><div>Level</div><div>Share</div><div>Grade</div><div>Score</div><div>Status</div><div>Actions</div>
                         </div>
                         <div id="avScroll">
                         <?php foreach ($rows as $r): ?>
-                            <div class="av-row">
+                            <div class="av-row<?= $showPackBar ? ' has-check' : '' ?>">
+                                <?php if ($showPackBar): ?>
+                                <div>
+                                    <?php if (!empty($r['ready_to_print'])): ?>
+                                        <input type="checkbox" class="av-check av-ready-cb" value="<?= (int)$r['id'] ?>" checked form="avPackForm" name="admission_ids[]">
+                                    <?php endif; ?>
+                                </div>
+                                <?php endif; ?>
                                 <div class="av-stu">
                                     <?php if ($r['photo'] !== ''): ?>
                                         <img class="av-photo" src="<?= htmlspecialchars($r['photo']) ?>" alt="">
@@ -540,8 +626,10 @@ $filterQs = http_build_query(array_filter([
                                            <?= $r['level_ok'] ? '' : 'disabled' ?>>
                                 </div>
                                 <div>
-                                    <?php if ($r['complete']): ?>
-                                        <span class="av-badge ok">Ready</span>
+                                    <?php if (!empty($r['ready_to_print'])): ?>
+                                        <span class="av-badge ok">Ready to print</span>
+                                    <?php elseif ($r['complete']): ?>
+                                        <span class="av-badge wait">Grade saved</span>
                                     <?php else: ?>
                                         <span class="av-badge wait">Pending</span>
                                     <?php endif; ?>
@@ -553,8 +641,9 @@ $filterQs = http_build_query(array_filter([
                                         <input type="hidden" name="admission_id" value="<?= (int)$r['id'] ?>">
                                         <input type="hidden" name="atc_id" value="<?= (int)$filterAtcId ?>">
                                         <input type="hidden" name="stream" value="<?= htmlspecialchars($filterStream) ?>">
-                                        <input type="hidden" name="share" value="<?= htmlspecialchars($filterShare) ?>">
-                                        <input type="hidden" name="grade_status" value="<?= htmlspecialchars($filterGrade) ?>">
+                                        <input type="hidden" name="share" value="<?= htmlspecialchars($filterReady ? '' : $filterShare) ?>">
+                                        <input type="hidden" name="grade_status" value="<?= htmlspecialchars($filterReady ? '' : $filterGrade) ?>">
+                                        <input type="hidden" name="ready" value="<?= $filterReady ? '1' : '' ?>">
                                         <input type="hidden" name="q" value="<?= htmlspecialchars($filterQ) ?>">
                                         <button type="submit" class="av-btn" <?= $r['level_ok'] ? '' : 'disabled' ?>>Save grade</button>
                                     </form>
@@ -579,5 +668,47 @@ $filterQs = http_build_query(array_filter([
     </main>
 </div>
 <script src="../assets/js/dashboard.js"></script>
+<?php if ($showPackBar): ?>
+<script>
+(function () {
+    var form = document.getElementById('avPackForm');
+    var selectAll = document.getElementById('avSelectAllReady');
+    var countEl = document.getElementById('avPackCount');
+    if (!form) return;
+
+    function readyBoxes() {
+        return Array.prototype.slice.call(document.querySelectorAll('.av-ready-cb'));
+    }
+    function syncCount() {
+        var boxes = readyBoxes();
+        var n = boxes.filter(function (c) { return c.checked; }).length;
+        if (countEl) countEl.textContent = n + ' selected for pack';
+        if (selectAll) selectAll.checked = boxes.length > 0 && n === boxes.length;
+    }
+    if (selectAll) {
+        selectAll.addEventListener('change', function () {
+            readyBoxes().forEach(function (c) { c.checked = selectAll.checked; });
+            syncCount();
+        });
+    }
+    readyBoxes().forEach(function (c) {
+        c.addEventListener('change', syncCount);
+    });
+    form.addEventListener('submit', function (e) {
+        var n = readyBoxes().filter(function (c) { return c.checked; }).length;
+        if (n < 1) {
+            e.preventDefault();
+            alert('Select at least one ready student for the print pack.');
+            return;
+        }
+        if (n > 40) {
+            e.preventDefault();
+            alert('Print pack is limited to 40 certificates. Uncheck some students.');
+        }
+    });
+    syncCount();
+})();
+</script>
+<?php endif; ?>
 </body>
 </html>
