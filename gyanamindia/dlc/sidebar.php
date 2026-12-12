@@ -45,6 +45,10 @@ $currentPage = basename($_SERVER['PHP_SELF']);
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
                 <span>Share Earnings</span>
             </a>
+            <a href="/dlc/ops.php" class="nav-link <?= $currentPage === 'ops.php' ? 'active' : '' ?>" data-tooltip="Ops Panel">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                <span>Ops Panel</span>
+            </a>
         </div>
         <div class="nav-section">
             <div class="nav-section-title">Reports</div>

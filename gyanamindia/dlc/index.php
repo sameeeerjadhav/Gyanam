@@ -178,6 +178,13 @@ include __DIR__ . '/_load_analytics_charts.php';
                     <h4>Share Earnings</h4>
                     <p>Per-student DLC share (Due ₹<?= number_format((float)$shareSummary['due'], 0) ?>)</p>
                 </a>
+                <a href="/dlc/ops.php" class="action-card">
+                    <div class="action-icon">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                    </div>
+                    <h4>Ops Panel</h4>
+                    <p>Unpaid shares, pending dispatches, ATC performance</p>
+                </a>
                 <a href="/dlc/analytics.php" class="action-card">
                     <div class="action-icon">
                         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>

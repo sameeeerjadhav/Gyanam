@@ -1028,6 +1028,253 @@ function calculateDlcShareSummary(PDO $pdo, int $dlcId, bool $includeStudents = 
 }
 
 /**
+ * DLC ops snapshot: unpaid HO shares, pending material/legacy dispatches, ATC performance.
+ *
+ * @return array{
+ *   atcs:list<array>, unpaid_students:list<array>, pending_dispatches:list<array>,
+ *   legacy_pending:list<array>, totals:array
+ * }
+ */
+function buildDlcOpsSnapshot(PDO $pdo, int $dlcId): array
+{
+    ensureSharePaymentSchema($pdo);
+    ensureDispatchTables($pdo);
+
+    $empty = [
+        'atcs' => [],
+        'unpaid_students' => [],
+        'pending_dispatches' => [],
+        'legacy_pending' => [],
+        'totals' => [
+            'atc_count' => 0,
+            'active_students' => 0,
+            'share_paid' => 0,
+            'share_unpaid' => 0,
+            'unpaid_ho_amount' => 0.0,
+            'pending_shipments' => 0,
+            'pending_items' => 0,
+            'legacy_sent_to_dlc' => 0,
+        ],
+    ];
+    if ($dlcId <= 0) {
+        return $empty;
+    }
+
+    $atcs = [];
+    try {
+        $st = $pdo->prepare("
+            SELECT id, name, atc_code, city, district, status, contact_person, mobile, email
+            FROM atc_centers
+            WHERE dlc_id = ?
+            ORDER BY name ASC
+        ");
+        $st->execute([$dlcId]);
+        $atcs = $st->fetchAll(PDO::FETCH_ASSOC) ?: [];
+    } catch (Exception $e) {
+        return $empty;
+    }
+
+    $atcIds = array_values(array_filter(array_map(static fn($a) => (int)$a['id'], $atcs), static fn($id) => $id > 0));
+    $byAtc = [];
+    foreach ($atcs as $a) {
+        $aid = (int)$a['id'];
+        $byAtc[$aid] = [
+            'id' => $aid,
+            'name' => (string)($a['name'] ?? ''),
+            'atc_code' => (string)($a['atc_code'] ?? ''),
+            'city' => (string)($a['city'] ?? ''),
+            'district' => (string)($a['district'] ?? ''),
+            'status' => (string)($a['status'] ?? ''),
+            'active_students' => 0,
+            'share_paid' => 0,
+            'share_unpaid' => 0,
+            'unpaid_ho_amount' => 0.0,
+            'pending_shipments' => 0,
+            'pending_items' => 0,
+            'paid_pct' => 0.0,
+        ];
+    }
+
+    $unpaidStudents = [];
+    $totals = $empty['totals'];
+    $totals['atc_count'] = count($atcIds);
+
+    if ($atcIds !== []) {
+        $ph = implode(',', array_fill(0, count($atcIds), '?'));
+        $admissions = [];
+        try {
+            $st = $pdo->prepare("
+                SELECT a.id, a.atc_id, a.roll_no, a.registration_id, a.course, a.material_type,
+                       a.first_name, a.middle_name, a.last_name,
+                       COALESCE(a.ho_share_snapshot, 0) AS ho_share_snapshot,
+                       COALESCE(a.ho_share_paid, 0) AS ho_share_paid
+                FROM admissions a
+                WHERE a.atc_id IN ($ph) AND a.status = 'Active'
+                ORDER BY a.atc_id ASC, a.first_name ASC, a.id ASC
+            ");
+            $st->execute($atcIds);
+            $admissions = $st->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        } catch (Exception $e) {
+            $admissions = [];
+        }
+
+        // Paid maps per ATC (Razorpay + Admin cash + flag)
+        $paidGlobal = [];
+        foreach ($atcIds as $aid) {
+            foreach (getHoSharePaidAdmissionIds($pdo, $aid) as $sid => $_t) {
+                $paidGlobal[(int)$sid] = true;
+            }
+        }
+
+        $sharePackCache = [];
+        foreach ($admissions as $row) {
+            $aid = (int)$row['atc_id'];
+            $sid = (int)$row['id'];
+            if (!isset($byAtc[$aid])) {
+                continue;
+            }
+            $byAtc[$aid]['active_students']++;
+            $totals['active_students']++;
+            $isPaid = isset($paidGlobal[$sid]);
+            if ($isPaid) {
+                $byAtc[$aid]['share_paid']++;
+                $totals['share_paid']++;
+                continue;
+            }
+            $byAtc[$aid]['share_unpaid']++;
+            $totals['share_unpaid']++;
+
+            if (!isset($sharePackCache[$aid])) {
+                $sharePackCache[$aid] = buildHoShareAmountMap($pdo, $aid);
+            }
+            $pack = $sharePackCache[$aid];
+            $snap = ((float)$row['ho_share_snapshot'] > 0) ? (float)$row['ho_share_snapshot'] : null;
+            $amt = resolveAdmissionHoShareAmount(
+                (string)$row['course'],
+                $pack['map'],
+                (float)$pack['default'],
+                $snap,
+                $row['material_type'] ?? null
+            );
+            $byAtc[$aid]['unpaid_ho_amount'] += $amt;
+            $totals['unpaid_ho_amount'] += $amt;
+
+            $name = function_exists('studentDisplayNameFrom')
+                ? studentDisplayNameFrom($row)
+                : trim(trim((string)($row['first_name'] ?? '')) . ' ' . trim((string)($row['last_name'] ?? '')));
+            $unpaidStudents[] = [
+                'admission_id' => $sid,
+                'atc_id' => $aid,
+                'atc_name' => $byAtc[$aid]['name'],
+                'student_name' => $name,
+                'reg_id' => trim((string)($row['registration_id'] ?? '')) ?: trim((string)($row['roll_no'] ?? '')),
+                'course' => (string)($row['course'] ?? ''),
+                'ho_share' => $amt,
+            ];
+        }
+
+        // Pending material shipments for DLC ATCs
+        $pendingDispatches = [];
+        try {
+            $st = $pdo->prepare("
+                SELECT md.id, md.dispatch_id, md.atc_id, md.dispatch_date, md.status, md.tracking_id, md.postal_service,
+                       atc.name AS atc_name,
+                       (SELECT COUNT(*) FROM dispatch_items di WHERE di.dispatch_id = md.id) AS item_count,
+                       (SELECT COUNT(*) FROM dispatch_items di WHERE di.dispatch_id = md.id AND di.status = 'Pending') AS pending_item_count
+                FROM material_dispatches md
+                INNER JOIN atc_centers atc ON atc.id = md.atc_id
+                WHERE md.atc_id IN ($ph)
+                  AND (
+                        md.status IN ('Pending', 'Dispatched')
+                     OR EXISTS (
+                            SELECT 1 FROM dispatch_items di
+                            WHERE di.dispatch_id = md.id AND di.status = 'Pending'
+                        )
+                  )
+                ORDER BY md.dispatch_date DESC, md.id DESC
+                LIMIT 200
+            ");
+            $st->execute($atcIds);
+            foreach ($st->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+                $aid = (int)$row['atc_id'];
+                $pendingItems = (int)($row['pending_item_count'] ?? 0);
+                if (isset($byAtc[$aid])) {
+                    $byAtc[$aid]['pending_shipments']++;
+                    $byAtc[$aid]['pending_items'] += $pendingItems;
+                }
+                $totals['pending_shipments']++;
+                $totals['pending_items'] += $pendingItems;
+                $pendingDispatches[] = [
+                    'id' => (int)$row['id'],
+                    'dispatch_id' => (string)($row['dispatch_id'] ?? ''),
+                    'atc_id' => $aid,
+                    'atc_name' => (string)($row['atc_name'] ?? ''),
+                    'dispatch_date' => (string)($row['dispatch_date'] ?? ''),
+                    'status' => (string)($row['status'] ?? ''),
+                    'tracking_id' => (string)($row['tracking_id'] ?? ''),
+                    'postal_service' => (string)($row['postal_service'] ?? ''),
+                    'item_count' => (int)($row['item_count'] ?? 0),
+                    'pending_item_count' => $pendingItems,
+                ];
+            }
+        } catch (Exception $e) {
+            $pendingDispatches = [];
+        }
+    } else {
+        $pendingDispatches = [];
+    }
+
+    // Legacy courier dispatches awaiting DLC forward
+    $legacyPending = [];
+    try {
+        $st = $pdo->prepare("
+            SELECT d.id, d.dispatch_no, d.status, d.tracking_number, d.created_at,
+                   atc.name AS atc_name, atc.id AS atc_id
+            FROM dispatches d
+            LEFT JOIN atc_centers atc ON atc.id = d.atc_id
+            WHERE d.dlc_id = ? AND d.status = 'Sent to DLC'
+            ORDER BY d.created_at DESC
+            LIMIT 100
+        ");
+        $st->execute([$dlcId]);
+        $legacyPending = $st->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        $totals['legacy_sent_to_dlc'] = count($legacyPending);
+    } catch (Exception $e) {
+        $legacyPending = [];
+    }
+
+    foreach ($byAtc as &$row) {
+        $active = (int)$row['active_students'];
+        $row['paid_pct'] = $active > 0
+            ? round(((int)$row['share_paid'] / $active) * 100, 1)
+            : 0.0;
+    }
+    unset($row);
+
+    // Sort ATC performance: most unpaid first, then name
+    $atcList = array_values($byAtc);
+    usort($atcList, static function ($a, $b) {
+        if ((int)$b['share_unpaid'] !== (int)$a['share_unpaid']) {
+            return (int)$b['share_unpaid'] <=> (int)$a['share_unpaid'];
+        }
+        return strcasecmp((string)$a['name'], (string)$b['name']);
+    });
+
+    // Cap unpaid list for UI
+    if (count($unpaidStudents) > 150) {
+        $unpaidStudents = array_slice($unpaidStudents, 0, 150);
+    }
+
+    return [
+        'atcs' => $atcList,
+        'unpaid_students' => $unpaidStudents,
+        'pending_dispatches' => $pendingDispatches,
+        'legacy_pending' => $legacyPending,
+        'totals' => $totals,
+    ];
+}
+
+/**
  * Master course types — also used as ATC center-type visibility.
  * Combo centers (e.g. "Abacus + IT") see every listed type they include.
  *
