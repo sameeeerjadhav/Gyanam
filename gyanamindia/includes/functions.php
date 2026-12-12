@@ -4494,7 +4494,10 @@ function markCertificateDispatched(PDO $pdo, int $admissionId, int $dispatchItem
         return false;
     }
     ensureIssuedCertificatesTable($pdo);
-    $userId = $userId && $userId > 0 ? $userId : (int)($_SESSION['user_id'] ?? 0) ?: null;
+    if (!($userId && $userId > 0)) {
+        $sessionUid = (int)($_SESSION['user_id'] ?? 0);
+        $userId = $sessionUid > 0 ? $sessionUid : null;
+    }
 
     try {
         $row = null;
