@@ -22,34 +22,43 @@ jobs:
         env:
           SSH_HOST: ${{ secrets.PORTAL_SSH_HOST }}
           SSH_USER: ${{ secrets.PORTAL_SSH_USER }}
-          # Prefer base64 secret (reliable). Fall back to raw key if present.
           SSH_KEY_B64: ${{ secrets.PORTAL_SSH_KEY_B64 }}
-          SSH_KEY: ${{ secrets.PORTAL_SSH_KEY }}
         run: |
           set -euo pipefail
-          if [ -z "${SSH_HOST:-}" ] || [ -z "${SSH_USER:-}" ]; then
-            echo "Missing PORTAL_SSH_HOST or PORTAL_SSH_USER secret" >&2
+
+          SSH_HOST="$(printf '%s' "${SSH_HOST:-}" | tr -d '\r\n[:space:]')"
+          SSH_USER="$(printf '%s' "${SSH_USER:-}" | tr -d '\r\n[:space:]')"
+          SSH_KEY_B64="$(printf '%s' "${SSH_KEY_B64:-}" | tr -d '\r\n[:space:]')"
+
+          if [ -z "$SSH_HOST" ] || [ -z "$SSH_USER" ] || [ -z "$SSH_KEY_B64" ]; then
+            echo "Missing PORTAL_SSH_HOST, PORTAL_SSH_USER, or PORTAL_SSH_KEY_B64" >&2
             exit 1
           fi
 
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
+          echo "$SSH_KEY_B64" | base64 -d > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
 
-          if [ -n "${SSH_KEY_B64:-}" ]; then
-            echo "$SSH_KEY_B64" | tr -d '\r\n ' | base64 -d > ~/.ssh/id_ed25519
-          elif [ -n "${SSH_KEY:-}" ]; then
-            printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
-          else
-            echo "Missing PORTAL_SSH_KEY_B64 (or PORTAL_SSH_KEY) secret" >&2
+          if ! grep -q 'BEGIN OPENSSH PRIVATE KEY' ~/.ssh/id_ed25519; then
+            echo "Decoded key is not an OpenSSH private key. Recreate PORTAL_SSH_KEY_B64 from the private key file." >&2
             exit 1
           fi
-          chmod 600 ~/.ssh/id_ed25519
+
+          echo "Deploy key fingerprint:"
+          ssh-keygen -lf ~/.ssh/id_ed25519
 
           ssh-keyscan -p 65002 -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
 
-          ssh -i ~/.ssh/id_ed25519 -p 65002 \
+          ssh -vvv -i ~/.ssh/id_ed25519 -p 65002 \
             -o IdentitiesOnly=yes \
             -o BatchMode=yes \
+            -o PreferredAuthentications=publickey \
             -o StrictHostKeyChecking=accept-new \
             "${SSH_USER}@${SSH_HOST}" \
-            'bash "$HOME/domains/portal.gyanamindia.com/public_html/portal/scripts/hostinger-sync-portal.sh"'
+            'bash "$HOME/domains/portal.gyanamindia.com/public_html/portal/scripts/hostinger-sync-portal.sh"' \
+            2> >(tee /tmp/ssh-err.log >&2) || {
+              echo "----- ssh failure hint -----"
+              grep -E 'Offering public key|Authentications that can continue|Permission denied|Authentication succeeded' /tmp/ssh-err.log || true
+              exit 255
+            }
