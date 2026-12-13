@@ -19,21 +19,37 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Sync portal on Hostinger
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.PORTAL_SSH_HOST }}
-          username: ${{ secrets.PORTAL_SSH_USER }}
-          key: ${{ secrets.PORTAL_SSH_KEY }}
-          port: 65002
-          script_stop: true
-          script: |
-            set -euo pipefail
-            REPO="${HOME}/domains/portal.gyanamindia.com/public_html/portal"
-            if [[ ! -f "$REPO/scripts/hostinger-sync-portal.sh" ]]; then
-              # First boot: pull repo then use the script once it exists.
-              cd "$REPO"
-              git fetch origin main
-              git checkout main
-              git pull --ff-only origin main
-            fi
-            bash "$REPO/scripts/hostinger-sync-portal.sh"
+        env:
+          SSH_HOST: ${{ secrets.PORTAL_SSH_HOST }}
+          SSH_USER: ${{ secrets.PORTAL_SSH_USER }}
+          # Prefer base64 secret (reliable). Fall back to raw key if present.
+          SSH_KEY_B64: ${{ secrets.PORTAL_SSH_KEY_B64 }}
+          SSH_KEY: ${{ secrets.PORTAL_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SSH_HOST:-}" ] || [ -z "${SSH_USER:-}" ]; then
+            echo "Missing PORTAL_SSH_HOST or PORTAL_SSH_USER secret" >&2
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          if [ -n "${SSH_KEY_B64:-}" ]; then
+            echo "$SSH_KEY_B64" | tr -d '\r\n ' | base64 -d > ~/.ssh/id_ed25519
+          elif [ -n "${SSH_KEY:-}" ]; then
+            printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
+          else
+            echo "Missing PORTAL_SSH_KEY_B64 (or PORTAL_SSH_KEY) secret" >&2
+            exit 1
+          fi
+          chmod 600 ~/.ssh/id_ed25519
+
+          ssh-keyscan -p 65002 -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+          ssh -i ~/.ssh/id_ed25519 -p 65002 \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=accept-new \
+            "${SSH_USER}@${SSH_HOST}" \
+            'bash "$HOME/domains/portal.gyanamindia.com/public_html/portal/scripts/hostinger-sync-portal.sh"'
