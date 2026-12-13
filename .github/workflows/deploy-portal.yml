@@ -24,7 +24,7 @@ jobs:
           host: ${{ secrets.PORTAL_SSH_HOST }}
           username: ${{ secrets.PORTAL_SSH_USER }}
           key: ${{ secrets.PORTAL_SSH_KEY }}
-          port: ${{ secrets.PORTAL_SSH_PORT || 22 }}
+          port: 65002
           script_stop: true
           script: |
             set -euo pipefail
