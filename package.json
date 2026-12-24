@@ -7,6 +7,12 @@
     "test:unit:watch": "vitest",
     "test:backend": "C:\\xampp\\php\\php.exe gyanamexam\\gyanam-backend\\vendor\\bin\\phpunit -c gyanamexam\\gyanam-backend\\phpunit.xml --testdox",
     "test:portal": "C:\\xampp\\php\\php.exe tests\\portal\\portal_unit_tests.php",
+    "test:e2e": "playwright test",
+    "test:report": "playwright show-report",
     "test:all": "npm.cmd run test:unit && npm.cmd run test:backend && npm.cmd run test:portal"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "vitest": "^5.1.2"
   }
 }
