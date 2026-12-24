@@ -4903,9 +4903,13 @@ function formatPersonNameTitleCase(string $name): string
         return '';
     }
     if (function_exists('mb_convert_case')) {
-        return mb_convert_case(mb_strtolower($name, 'UTF-8'), MB_CASE_TITLE, 'UTF-8');
+        $titled = mb_convert_case(mb_strtolower($name, 'UTF-8'), MB_CASE_TITLE, 'UTF-8');
+    } else {
+        $titled = ucwords(strtolower($name));
     }
-    return ucwords(strtolower($name));
+    return preg_replace_callback("/(['’\\-])(\\p{L})/u", static function (array $m): string {
+        return $m[1] . (function_exists('mb_strtoupper') ? mb_strtoupper($m[2], 'UTF-8') : strtoupper($m[2]));
+    }, $titled) ?? $titled;
 }
 
 /** Join first / middle / last into a title-cased display name. */
