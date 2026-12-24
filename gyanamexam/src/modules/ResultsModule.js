@@ -397,15 +397,38 @@ export async function renderResults(ApiClient, { currentUser }) {
   };
 }
 
-function renderAnalyticsCharts(submissions) {
+let _chartJsPromise = null;
+function ensureChartJs() {
+  if (typeof Chart !== 'undefined') return Promise.resolve(true);
+  if (_chartJsPromise) return _chartJsPromise;
+  _chartJsPromise = new Promise((resolve) => {
+    const existing = document.querySelector('script[data-gyanam-chartjs]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(typeof Chart !== 'undefined'), { once: true });
+      existing.addEventListener('error', () => resolve(false), { once: true });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/chart.js';
+    script.async = true;
+    script.setAttribute('data-gyanam-chartjs', '1');
+    script.onload = () => resolve(typeof Chart !== 'undefined');
+    script.onerror = () => { _chartJsPromise = null; resolve(false); };
+    document.head.appendChild(script);
+  });
+  return _chartJsPromise;
+}
+
+async function renderAnalyticsCharts(submissions) {
   if (!submissions || submissions.length === 0) return;
-  if (typeof Chart === 'undefined') return;
+  const ready = await ensureChartJs();
+  if (!ready || typeof Chart === 'undefined') return;
 
   const passed = submissions.filter(s => s.result === 'pass').length;
   const failed = submissions.filter(s => s.result === 'fail').length;
 
   const passFailEl = document.getElementById('passFailChart');
-  if (passFailEl) {
+  if (passFailEl && passFailEl.isConnected) {
     _chartInstances.push(new Chart(passFailEl, {
       type: 'doughnut',
       data: {
@@ -433,7 +456,7 @@ function renderAnalyticsCharts(submissions) {
   const avgScores = subjects.map(sub => Math.round(subjectMap[sub].totalScore / subjectMap[sub].count));
 
   const subjectEl = document.getElementById('subjectChart');
-  if (subjectEl) {
+  if (subjectEl && subjectEl.isConnected) {
     _chartInstances.push(new Chart(subjectEl, {
       type: 'bar',
       data: {
@@ -453,7 +476,7 @@ function renderAnalyticsCharts(submissions) {
 
   const trendData = [...submissions].reverse().slice(-20);
   const trendEl = document.getElementById('trendChart');
-  if (trendEl) {
+  if (trendEl && trendEl.isConnected) {
     _chartInstances.push(new Chart(trendEl, {
       type: 'line',
       data: {
