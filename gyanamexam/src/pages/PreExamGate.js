@@ -62,14 +62,22 @@ export class PreExamGate {
     const list = await ApiClient.getStudentExams();
     const exams = Array.isArray(list) ? list : (list?.data || []);
     this.exam = exams.find(e => String(e.id) === String(this.examId)) || null;
-    if (!this.exam) throw new Error('This exam is not assigned to you or is no longer available.');
+    if (!this.exam) {
+      const err = new Error('This exam is not assigned to you or is no longer available. Please contact your ATC for assistance.');
+      err.code = 'EXAM_UNAVAILABLE';
+      throw err;
+    }
     const isDemo = (this.exam.exam_type || '') === 'demo' || !!this.exam.is_demo;
     if (!isDemo && this.exam.centre_open === false) {
-      throw new Error('Exams are closed at your centre. Ask your ATC to open them from the exam portal.');
+      const err = new Error('Your exam centre has not opened this exam yet. Please wait for your ATC / instructor to start the session, then try again.');
+      err.code = 'CENTRE_CLOSED';
+      throw err;
     }
     const unlimited = isDemo || !!this.exam.attempt_info?.unlimited;
     if (!unlimited && this.exam.attempt_info && !this.exam.attempt_info.can_attempt) {
-      throw new Error('No attempts remaining for this exam.');
+      const err = new Error('You have already used all allowed attempts for this exam. Please contact your ATC if you need a re-attempt.');
+      err.code = 'NO_ATTEMPTS';
+      throw err;
     }
   }
 

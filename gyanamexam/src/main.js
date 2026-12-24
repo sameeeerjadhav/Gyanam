@@ -11,9 +11,9 @@
 import router from './services/Router.js';
 import { getAuthModule } from './services/AuthenticationModule.js';
 import LoginPage from './pages/LoginPage.js?v=9';
-import { StudentDashboard } from './pages/StudentDashboard.js?v=19';
-import ExamPage from './pages/ExamPage.js?v=19';
-import PreExamGate from './pages/PreExamGate.js?v=7';
+import { StudentDashboard } from './pages/StudentDashboard.js?v=20';
+import ExamPage from './pages/ExamPage.js?v=20';
+import PreExamGate from './pages/PreExamGate.js?v=8';
 import ApiClient from './services/APIClient.js?v=8';
 
 // Single shared auth module
@@ -136,7 +136,33 @@ function setupRoutes(appContainer) {
     } catch (error) {
       console.error('Failed to load exam:', error);
       if (error?.message === 'Cancelled') return;
-      appContainer.innerHTML = _errorHTML('Failed to Load Exam', error.message, true);
+      const msg = String(error?.message || '');
+      const lower = msg.toLowerCase();
+      if (error?.code === 'CENTRE_CLOSED' || lower.includes('closed at your centre')) {
+        appContainer.innerHTML = _noticeHTML(
+          'Exam Not Open Yet',
+          'Your exam centre has not opened this exam yet. Please wait for your ATC / instructor to open it, then click Check Again.',
+          { tone: 'amber', icon: 'lock', showRetry: true, showBack: true }
+        );
+        return;
+      }
+      if (error?.code === 'NO_ATTEMPTS' || lower.includes('no attempts remaining')) {
+        appContainer.innerHTML = _noticeHTML(
+          'No Attempts Remaining',
+          msg || 'You have already used all allowed attempts for this exam. Please contact your ATC if you need a re-attempt.',
+          { tone: 'amber', icon: 'info', showRetry: false, showBack: true }
+        );
+        return;
+      }
+      if (error?.code === 'EXAM_UNAVAILABLE' || lower.includes('not assigned to you')) {
+        appContainer.innerHTML = _noticeHTML(
+          'Exam Not Available',
+          msg || 'This exam is not assigned to you or is no longer available. Please contact your ATC for assistance.',
+          { tone: 'blue', icon: 'info', showRetry: false, showBack: true }
+        );
+        return;
+      }
+      appContainer.innerHTML = _errorHTML('Failed to Load Exam', msg || 'Something went wrong while loading this exam.', true);
     }
   });
 
@@ -374,7 +400,8 @@ function setupRoutes(appContainer) {
       document.getElementById('result-back-btn')?.addEventListener('click', () => {
         if (typeof router?.navigate === 'function') router.navigate('/student');
         else {
-          window.history.pushState(null, '', '/student');
+          const backPath = window.location.pathname.includes('/gyanamexam') ? '/gyanamexam/student' : '/student';
+          window.history.pushState(null, '', backPath);
           window.dispatchEvent(new PopStateEvent('popstate'));
         }
       });
@@ -452,15 +479,55 @@ function _loadingHTML(message) {
   `;
 }
 
+function _noticeHTML(title, message, { tone = 'amber', icon = 'lock', showRetry = false, showBack = true } = {}) {
+  const palette = tone === 'blue'
+    ? { bg: '#eff6ff', fg: '#1d4ed8', ring: '#dbeafe' }
+    : { bg: '#fffbeb', fg: '#b45309', ring: '#fde68a' };
+  const svgIcon = icon === 'lock'
+    ? `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="${palette.fg}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`
+    : `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="${palette.fg}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
+  const backPath = window.location.pathname.includes('/gyanamexam') ? '/gyanamexam/student' : '/student';
+  const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return `
+    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f3f5f8;font-family:'Inter',sans-serif;padding:1.25rem;">
+      <div style="text-align:center;color:#0f2744;background:#ffffff;border:1px solid #e2e8f0;border-radius:1.25rem;padding:2.5rem 2rem;max-width:460px;width:100%;box-shadow:0 12px 32px rgba(15,39,68,0.08);">
+        <div style="width:68px;height:68px;background:${palette.bg};border:1px solid ${palette.ring};border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 1.25rem;">${svgIcon}</div>
+        <h2 style="font-size:1.45rem;font-weight:800;color:#0f2744;margin:0 0 0.65rem;letter-spacing:-0.02em;">${esc(title)}</h2>
+        <p style="color:#5b6b7c;margin:0 0 2rem;font-size:0.98rem;line-height:1.65;font-weight:500;">${esc(message)}</p>
+        <div style="display:flex;gap:0.75rem;justify-content:center;flex-wrap:wrap;">
+          ${showRetry ? `
+            <button type="button" onclick="window.location.reload();"
+              style="background:#0f2744;color:#ffffff;padding:0.8rem 1.65rem;border:none;border-radius:0.75rem;cursor:pointer;font-weight:700;font-size:0.95rem;transition:all 0.2s;"
+              onmouseover="this.style.background='#16355c'"
+              onmouseout="this.style.background='#0f2744'">
+              Check Again
+            </button>
+          ` : ''}
+          ${showBack ? `
+            <button type="button" onclick="window.history.pushState(null,'','${backPath}');window.dispatchEvent(new PopStateEvent('popstate'));"
+              style="background:${showRetry ? '#f1f5f9' : '#1d4ed8'};color:${showRetry ? '#0f2744' : '#ffffff'};padding:0.8rem 1.75rem;border:${showRetry ? '1px solid #cbd5e1' : 'none'};border-radius:0.75rem;cursor:pointer;font-weight:700;font-size:0.95rem;transition:all 0.2s;"
+              onmouseover="this.style.opacity='0.9'"
+              onmouseout="this.style.opacity='1'">
+              &larr; Back to Dashboard
+            </button>
+          ` : ''}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function _errorHTML(title, message, showBack = false) {
+  const backPath = window.location.pathname.includes('/gyanamexam') ? '/gyanamexam/student' : '/student';
+  const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   return `
     <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f8fafc;font-family:'Inter',sans-serif;">
       <div style="text-align:center;color:#0f172a;padding:2rem;max-width:440px;">
         <div style="width:64px;height:64px;background:#fef2f2;border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 1.5rem;font-size:2rem;">❌</div>
-        <h2 style="font-size:1.5rem;font-weight:800;color:#dc2626;margin-bottom:0.75rem;letter-spacing:-0.02em;">${title}</h2>
-        <p style="color:#64748b;margin-bottom:2.5rem;font-size:1rem;line-height:1.6;font-weight:500;">${message}</p>
+        <h2 style="font-size:1.5rem;font-weight:800;color:#dc2626;margin-bottom:0.75rem;letter-spacing:-0.02em;">${esc(title)}</h2>
+        <p style="color:#64748b;margin-bottom:2.5rem;font-size:1rem;line-height:1.6;font-weight:500;">${esc(message)}</p>
         ${showBack ? `
-          <button onclick="window.history.pushState(null,'','/student');window.dispatchEvent(new PopStateEvent('popstate'));" 
+          <button onclick="window.history.pushState(null,'','${backPath}');window.dispatchEvent(new PopStateEvent('popstate'));" 
             style="background:#1d4ed8;color:white;padding:0.875rem 2.5rem;border:none;border-radius:0.75rem;cursor:pointer;font-weight:700;font-size:1rem;transition:all 0.2s;box-shadow:0 4px 12px rgba(29,78,216,0.15);"
             onmouseover="this.style.background='#1e40af'"
             onmouseout="this.style.background='#1d4ed8'">
