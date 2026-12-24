@@ -1,0 +1,12 @@
+{
+  "name": "gyanam-qa",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:unit": "vitest run",
+    "test:unit:watch": "vitest",
+    "test:backend": "C:\\xampp\\php\\php.exe gyanamexam\\gyanam-backend\\vendor\\bin\\phpunit -c gyanamexam\\gyanam-backend\\phpunit.xml --testdox",
+    "test:portal": "C:\\xampp\\php\\php.exe tests\\portal\\portal_unit_tests.php",
+    "test:all": "npm.cmd run test:unit && npm.cmd run test:backend && npm.cmd run test:portal"
+  }
+}
