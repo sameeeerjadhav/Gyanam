@@ -29,7 +29,10 @@ export class StudentDashboard {
 
     if (!this.authModule.isAuthenticated()) {
       if (this.router) this.router.navigate('/login');
-      else window.location.href = '/login.html';
+      else {
+        const base = window.location.pathname.includes('/gyanamexam') ? '/gyanamexam' : '';
+        window.location.href = `${base}/login.html`;
+      }
       return;
     }
 
@@ -44,7 +47,10 @@ export class StudentDashboard {
     } catch (error) {
       if (error.status === 401 || error.message === 'Unauthorized') {
         if (this.router) this.router.navigate('/login');
-        else window.location.href = '/index.html#/login';
+        else {
+          const base = window.location.pathname.includes('/gyanamexam') ? '/gyanamexam' : '';
+          window.location.href = `${base}/index.html#/login`;
+        }
         return;
       }
       this.renderError(error);
@@ -1083,7 +1089,10 @@ export class StudentDashboard {
     if (confirmed) {
       this.authModule.logout();
       if (this.router) this.router.navigate('/login');
-      else window.location.href = '/login.html';
+      else {
+        const base = window.location.pathname.includes('/gyanamexam') ? '/gyanamexam' : '';
+        window.location.href = `${base}/login.html`;
+      }
     }
   }
 

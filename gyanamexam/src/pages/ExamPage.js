@@ -1084,7 +1084,8 @@ class ExamPage {
       if (this.router) {
         this.router.navigate(`/student/result/${submissionId}`);
       } else {
-        window.location.href = `/student/result/${submissionId}`;
+        const base = window.location.pathname.includes('/gyanamexam') ? '/gyanamexam' : '';
+        window.location.href = `${base}/student/result/${submissionId}`;
       }
     } catch (error) {
       console.error('Exam submission failed:', error);
