@@ -62,13 +62,21 @@ class ApiClient {
       const response = await fetch(`${BASE_URL}${endpoint}`, config);
 
       if (response.status === 401) {
-        const onExam = (window.location.pathname || '').includes('/exam')
-          || (window.location.search || '').includes('id=');
-        this.removeToken();
-        window.dispatchEvent(new CustomEvent('gyanam:unauthorized', {
-          detail: { soft: onExam, endpoint },
-        }));
-        const err = new Error('Unauthorized');
+        const isLoginEndpoint = endpoint === '/auth/login' || endpoint === '/student/login';
+        let message = isLoginEndpoint ? 'Invalid credentials.' : 'Unauthorized';
+        try {
+          const errData = await response.json();
+          if (errData && errData.message) message = String(errData.message);
+        } catch (_) {}
+        if (!isLoginEndpoint) {
+          const onExam = (window.location.pathname || '').includes('/exam')
+            || (window.location.search || '').includes('id=');
+          this.removeToken();
+          window.dispatchEvent(new CustomEvent('gyanam:unauthorized', {
+            detail: { soft: onExam, endpoint },
+          }));
+        }
+        const err = new Error(message);
         err.status = 401;
         throw err;
       }
