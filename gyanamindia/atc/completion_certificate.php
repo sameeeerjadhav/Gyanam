@@ -34,36 +34,106 @@ $atcCode = trim((string)($atcDetails['atc_code'] ?? ''));
 $searchFilter = trim((string)($_GET['q'] ?? ''));
 $pagerParams = paginationParams(25);
 
-// Centre-scoped pass map (cached) — avoids full exam API dump every request
-$examPassByAdm = function_exists('atcMainExamPassAdmissionMap')
-    ? atcMainExamPassAdmissionMap($pdo, (int)$atcId, $atcCode)
-    : [];
+// Centre-scoped pass map + pass dates (cached) — avoids full exam API dump every request
+$examPassByAdm = [];
+$examPassDateByAdm = [];
+if (function_exists('atcMainExamPassAdmissionMap')) {
+    $examPassByAdm = atcMainExamPassAdmissionMap($pdo, (int)$atcId, $atcCode);
+}
+if ($atcCode !== '' && function_exists('examIntegrationReady') && examIntegrationReady()
+    && function_exists('fetchExamSubmissionsForCentre') && function_exists('examSubmissionPassRecord')) {
+    try {
+        $regToAdm = [];
+        $regQ = $pdo->prepare("SELECT id, registration_id, roll_no FROM admissions WHERE atc_id = ? AND status = 'Active'");
+        $regQ->execute([(int)$atcId]);
+        foreach ($regQ->fetchAll(PDO::FETCH_ASSOC) as $rr) {
+            $rk = strtoupper(trim((string)($rr['registration_id'] ?: ($rr['roll_no'] ?? ''))));
+            if ($rk !== '') {
+                $regToAdm[$rk] = (int)$rr['id'];
+            }
+        }
+        $subs = fetchExamSubmissionsForCentre($atcCode);
+        foreach ($subs as $sub) {
+            if (!is_array($sub)) {
+                continue;
+            }
+            $c = trim((string)($sub['centre_name'] ?? ''));
+            if ($c !== '' && strcasecmp($c, $atcCode) !== 0) {
+                continue;
+            }
+            $rec = examSubmissionPassRecord($sub);
+            if (!$rec) {
+                continue;
+            }
+            $rk = strtoupper(trim((string)($rec['identifier'] ?? '')));
+            if ($rk === '' || !isset($regToAdm[$rk])) {
+                continue;
+            }
+            $aid = $regToAdm[$rk];
+            $d = trim((string)($rec['exam_date'] ?? ''));
+            if ($d !== '' && (!isset($examPassDateByAdm[$aid]) || $d > $examPassDateByAdm[$aid])) {
+                $examPassDateByAdm[$aid] = $d;
+            }
+        }
+    } catch (Throwable $e) {}
+}
 
-// KPI counts via SQL (not full PHP array scans)
+// KPI counts computed safely using PHP share-paid map (works across MySQL & older MariaDB)
+$paidMapCc = getHoSharePaidAdmissionIds($pdo, (int)$atcId);
 $totalStudents = 0;
 $readyCount = 0;
 $noPhotoCount = 0;
 $unpaidCount = 0;
 $examPassedCount = 0;
+$certReceivedCount = 0;
+$certPendingCount = 0;
 try {
-    $cntStmt = $pdo->prepare("
-        SELECT
-            COUNT(*) AS total_students,
-            SUM(CASE WHEN a.photo IS NULL OR TRIM(a.photo) = '' THEN 1 ELSE 0 END) AS no_photo,
-            SUM(CASE WHEN (
-                SELECT COUNT(*) FROM share_payments sp
-                WHERE sp.atc_id = a.atc_id AND sp.status = 'Completed'
-                  AND JSON_CONTAINS(sp.student_ids, CAST(a.id AS JSON), '$')
-            ) = 0 THEN 1 ELSE 0 END) AS unpaid
+    $allKpiStmt = $pdo->prepare("
+        SELECT a.id, a.photo, COALESCE(es.exam_status, '') AS exam_status,
+               es.exam_date AS sched_exam_date, es.updated_at AS sched_updated_at
         FROM admissions a
+        LEFT JOIN exam_schedules es ON es.admission_id = a.id AND es.atc_id = a.atc_id
         WHERE a.atc_id = ? AND a.status = 'Active'
     ");
-    $cntStmt->execute([(int)$atcId]);
-    $cntRow = $cntStmt->fetch(PDO::FETCH_ASSOC) ?: [];
-    $totalStudents = (int)($cntRow['total_students'] ?? 0);
-    $noPhotoCount = (int)($cntRow['no_photo'] ?? 0);
-    $unpaidCount = (int)($cntRow['unpaid'] ?? 0);
-    $examPassedCount = count($examPassByAdm);
+    $allKpiStmt->execute([(int)$atcId]);
+    $allKpiRows = $allKpiStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+    $allPassMap = $examPassByAdm;
+    $readyIds = [];
+    foreach ($allKpiRows as $kr) {
+        $totalStudents++;
+        $kid = (int)$kr['id'];
+        $hasPh = trim((string)($kr['photo'] ?? '')) !== '';
+        $isPaid = isset($paidMapCc[$kid]);
+        $isPass = !empty($examPassByAdm[$kid]) || (($kr['exam_status'] ?? '') === 'Passed');
+        if (!$hasPh) {
+            $noPhotoCount++;
+        }
+        if (!$isPaid) {
+            $unpaidCount++;
+        }
+        if ($isPass) {
+            $allPassMap[$kid] = true;
+            if (!isset($examPassDateByAdm[$kid])) {
+                $fd = trim((string)($kr['sched_exam_date'] ?? ''));
+                if ($fd === '' && !empty($kr['sched_updated_at'])) {
+                    $fd = date('Y-m-d', strtotime((string)$kr['sched_updated_at']));
+                }
+                if ($fd !== '') {
+                    $examPassDateByAdm[$kid] = $fd;
+                }
+            }
+            if ($hasPh && $isPaid) {
+                $readyCount++;
+            }
+            $readyIds[] = $kid;
+        }
+    }
+    $examPassedCount = count($allPassMap);
+    if ($readyIds !== []) {
+        $allPhys = admissionPhysicalCertificateStatusMap($pdo, $readyIds, $allPassMap);
+        $certReceivedCount = count(array_filter($allPhys, fn($st) => $st === 'received'));
+        $certPendingCount  = count(array_filter($allPhys, fn($st) => $st === 'not_received'));
+    }
 } catch (Exception $e) {}
 
 // Page of students
@@ -91,7 +161,9 @@ try {
             a.course, a.photo, a.mobile, a.created_at,
             CASE WHEN a.photo IS NOT NULL AND TRIM(a.photo) != '' THEN 1 ELSE 0 END AS has_photo,
             COALESCE(a.ho_share_paid, 0) AS ho_share_paid,
-            COALESCE(es.exam_status, '') AS exam_status
+            COALESCE(es.exam_status, '') AS exam_status,
+            es.exam_date AS sched_exam_date,
+            es.updated_at AS sched_updated_at
         FROM admissions a
         LEFT JOIN exam_schedules es ON es.admission_id = a.id AND es.atc_id = a.atc_id
         WHERE $listWhere
@@ -104,10 +176,27 @@ try {
     $pager = paginationMeta(0, $pagerParams);
 }
 
-$paidMapCc = getHoSharePaidAdmissionIds($pdo, (int)$atcId);
+$todayStartTs = strtotime(date('Y-m-d') . ' 00:00:00');
 foreach ($students as &$_s) {
-    $_s['share_paid'] = isset($paidMapCc[(int)$_s['id']]) ? 1 : 0;
-    $_s['exam_passed'] = !empty($examPassByAdm[(int)$_s['id']]) || (($_s['exam_status'] ?? '') === 'Passed') ? 1 : 0;
+    $sid = (int)$_s['id'];
+    $_s['share_paid'] = isset($paidMapCc[$sid]) ? 1 : 0;
+    $_s['exam_passed'] = !empty($examPassByAdm[$sid]) || (($_s['exam_status'] ?? '') === 'Passed') ? 1 : 0;
+    $pDate = $examPassDateByAdm[$sid] ?? '';
+    if ($pDate === '' && $_s['exam_passed']) {
+        $pDate = trim((string)($_s['sched_exam_date'] ?? ''));
+        if ($pDate === '' && !empty($_s['sched_updated_at'])) {
+            $pDate = date('Y-m-d', strtotime((string)$_s['sched_updated_at']));
+        }
+    }
+    $_s['exam_pass_date'] = $pDate;
+    $daysSince = -1;
+    if ($_s['exam_passed'] && $pDate !== '') {
+        $pts = strtotime($pDate . ' 00:00:00');
+        if ($pts !== false) {
+            $daysSince = (int)floor(($todayStartTs - $pts) / 86400);
+        }
+    }
+    $_s['prov_days_since'] = $daysSince;
 }
 unset($_s);
 
@@ -122,33 +211,6 @@ $physCertStatus = admissionPhysicalCertificateStatusMap(
     array_map(fn($s) => (int)$s['id'], $students),
     $pagePassMap
 );
-
-// ATC-wide ready / physical-cert KPIs (pass map only — not every admission row)
-$readyCount = 0;
-$certReceivedCount = 0;
-$certPendingCount = 0;
-try {
-    $readyIds = array_keys($examPassByAdm);
-    if ($readyIds !== []) {
-        $ph = implode(',', array_fill(0, count($readyIds), '?'));
-        $rq = $pdo->prepare("
-            SELECT COUNT(*) FROM admissions a
-            WHERE a.atc_id = ? AND a.status = 'Active' AND a.id IN ($ph)
-              AND a.photo IS NOT NULL AND TRIM(a.photo) != ''
-              AND (
-                SELECT COUNT(*) FROM share_payments sp
-                WHERE sp.atc_id = a.atc_id AND sp.status = 'Completed'
-                  AND JSON_CONTAINS(sp.student_ids, CAST(a.id AS JSON), '$')
-              ) > 0
-        ");
-        $rq->execute(array_merge([(int)$atcId], $readyIds));
-        $readyCount = (int)$rq->fetchColumn();
-
-        $allPhys = admissionPhysicalCertificateStatusMap($pdo, $readyIds, $examPassByAdm);
-        $certReceivedCount = count(array_filter($allPhys, fn($st) => $st === 'received'));
-        $certPendingCount  = count(array_filter($allPhys, fn($st) => $st === 'not_received'));
-    }
-} catch (Exception $e) {}
 $examNotPassed = max(0, $totalStudents - $examPassedCount);
 ?>
 <!DOCTYPE html>
@@ -251,6 +313,16 @@ $examNotPassed = max(0, $totalStudents - $examPassedCount);
 .btn-generate:disabled, .btn-generate.disabled { opacity:.4; cursor:not-allowed; transform:none; box-shadow:none; background:#e2e8f0; color:#94a3b8; pointer-events:none; text-decoration:none; }
 .btn-generate svg { width:13px; height:13px; }
 a.btn-generate { text-decoration:none; }
+.btn-provisional {
+    display:inline-flex; align-items:center; gap:.35rem;
+    padding:.48rem .9rem; border-radius:var(--r-md);
+    font-size:.76rem; font-weight:700; font-family:var(--font);
+    cursor:pointer; border:1px solid #c7d2fe; transition:all .18s;
+    background:#eef2ff; color:#3730a3; text-decoration:none; white-space:nowrap;
+}
+.btn-provisional:hover { background:#4338ca; color:#fff; border-color:#4338ca; transform:translateY(-1px); }
+.btn-provisional svg { width:13px; height:13px; }
+.prov-meta { display:block; font-size:.66rem; font-weight:600; color:#64748b; margin-top:.22rem; white-space:nowrap; }
 
 /* Empty state */
 .cc-empty { text-align:center; padding:4rem 2rem; }
@@ -323,9 +395,10 @@ a.btn-generate { text-decoration:none; }
         </div>
 
         <div class="manual-note" style="background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a;border-radius:12px;padding:.85rem 1rem;font-size:.88rem;font-weight:600;margin-bottom:1.15rem;line-height:1.45">
-            Soft-copy certificates are issued by Head Office only. After a student passes the main exam,
-            HO prints and dispatches the physical certificate. Track status below as
-            <strong>Received</strong> or <strong>Not Received</strong>.
+            Final soft-copy certificates are issued by Head Office only. After a student passes the main exam
+            (and HO share is paid), you can print a <strong>Provisional Certificate</strong> here — visible for
+            <strong>30 days</strong> from the pass date and valid for <strong>1 month</strong>.
+            Track the physical copy below as <strong>Received</strong> or <strong>Not Received</strong>.
         </div>
 
         <!-- Toolbar -->
@@ -350,12 +423,13 @@ a.btn-generate { text-decoration:none; }
                         <th>Photo</th>
                         <th>Exam</th>
                         <th>Certificate</th>
+                        <th>Provisional</th>
                         <th>IT Marks</th>
                     </tr>
                 </thead>
                 <tbody>
                 <?php if (empty($students)): ?>
-                    <tr><td colspan="6">
+                    <tr><td colspan="7">
                         <div class="cc-empty">
                             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
                             <div class="cc-empty-title">No active students found</div>
@@ -424,6 +498,31 @@ a.btn-generate { text-decoration:none; }
                             <span class="cc-chip <?= $certClass ?>">
                                 <span class="cc-chip-dot"></span><?= $certText ?>
                             </span>
+                        </td>
+                        <td>
+                            <?php
+                            $daysSinceProv = (int)($s['prov_days_since'] ?? -1);
+                            $provSharePaid = !empty($s['share_paid']);
+                            if (!$examPassed): ?>
+                                <span style="color:#94a3b8;font-size:.8rem">—</span>
+                            <?php elseif (!$provSharePaid): ?>
+                                <span class="cc-chip chip-unpaid" title="Complete HO share payment first"><span class="cc-chip-dot"></span>Share Pending</span>
+                            <?php elseif ($daysSinceProv >= 0 && $daysSinceProv <= 30):
+                                $daysLeft = max(0, 30 - $daysSinceProv);
+                            ?>
+                                <a class="btn-provisional" href="provisional_certificate?id=<?= (int)$s['id'] ?>" target="_blank" rel="noopener" title="Open Provisional Certificate PDF (valid for 1 month)">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                                    Provisional
+                                </a>
+                                <span class="prov-meta"><?= $daysLeft === 0 ? 'Last day' : ($daysLeft . 'd left') ?></span>
+                            <?php elseif ($daysSinceProv > 30): ?>
+                                <span class="cc-chip chip-blocked" title="Provisional certificate is only visible for 30 days from exam pass date"><span class="cc-chip-dot"></span>Expired (30d)</span>
+                            <?php else: ?>
+                                <a class="btn-provisional" href="provisional_certificate?id=<?= (int)$s['id'] ?>" target="_blank" rel="noopener" title="Open Provisional Certificate PDF (valid for 1 month)">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                                    Provisional
+                                </a>
+                            <?php endif; ?>
                         </td>
                         <td>
                             <a class="btn-generate" href="student_marks.php">
