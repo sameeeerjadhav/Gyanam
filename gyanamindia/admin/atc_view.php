@@ -81,15 +81,12 @@ try {
     }
 } catch (Exception $e) {}
 
-// Admission stats
+// Admission counts + HO share stats (share_payments only — not ATC student fee collections)
 $admissionStats = [
     'total_admissions' => 0,
     'active_students' => 0,
     'completed_students' => 0,
     'inactive_students' => 0,
-    'total_fees' => 0,
-    'total_collected' => 0,
-    'total_pending' => 0,
 ];
 try {
     $st = $pdo->prepare("
@@ -97,21 +94,33 @@ try {
             COUNT(*) AS total_admissions,
             SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) AS active_students,
             SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) AS completed_students,
-            SUM(CASE WHEN status = 'Inactive' THEN 1 ELSE 0 END) AS inactive_students,
-            COALESCE(SUM(course_fees - discount_amount), 0) AS total_fees,
-            COALESCE(SUM(fees_paid), 0) AS total_collected,
-            COALESCE(SUM(fees_pending), 0) AS total_pending
+            SUM(CASE WHEN status = 'Inactive' THEN 1 ELSE 0 END) AS inactive_students
         FROM admissions WHERE atc_id = ?
     ");
     $st->execute([$atcId]);
     $admissionStats = $st->fetch(PDO::FETCH_ASSOC) ?: $admissionStats;
 } catch (Exception $e) {}
 
-$collectionRate = ((float)($admissionStats['total_fees'] ?? 0) > 0)
-    ? round(((float)$admissionStats['total_collected'] / (float)$admissionStats['total_fees']) * 100, 1)
+$shareStats = ['total_share' => 0.0, 'total_received' => 0.0, 'total_pending' => 0.0];
+try {
+    $st = $pdo->prepare("
+        SELECT
+            COALESCE(SUM(CASE WHEN status = 'Completed' THEN total_share_amount ELSE 0 END), 0) AS total_received,
+            COALESCE(SUM(CASE WHEN status = 'Pending' THEN COALESCE(total_amount, total_share_amount, 0) ELSE 0 END), 0) AS total_pending
+        FROM share_payments WHERE atc_id = ?
+    ");
+    $st->execute([$atcId]);
+    $sRow = $st->fetch(PDO::FETCH_ASSOC) ?: [];
+    $shareStats['total_received'] = (float)($sRow['total_received'] ?? 0);
+    $shareStats['total_pending']  = (float)($sRow['total_pending'] ?? 0);
+    $shareStats['total_share']    = $shareStats['total_received'] + $shareStats['total_pending'];
+} catch (Exception $e) {}
+
+$shareRate = ($shareStats['total_share'] > 0)
+    ? round(($shareStats['total_received'] / $shareStats['total_share']) * 100, 1)
     : 0;
 
-// Recent students + course breakdown
+// Recent students + course breakdown (HO share only, never student fees)
 $recentStudents = [];
 $courseBreakdown = [];
 try {
@@ -127,32 +136,60 @@ try {
         : "'Unknown'";
     $courseCol = $hasCourse ? 'course' : "'N/A'";
 
+    $paidIds = function_exists('getHoSharePaidAdmissionIds') ? getHoSharePaidAdmissionIds($pdo, $atcId) : [];
+    $sharePack = function_exists('buildHoShareAmountMap') ? buildHoShareAmountMap($pdo, $atcId) : ['map' => [], 'default' => 0.0];
+    $shareMap = $sharePack['map'] ?? [];
+    $defaultShare = (float)($sharePack['default'] ?? 0);
+
     $st = $pdo->prepare("
-        SELECT {$studentIdCol} AS student_id, roll_no,
+        SELECT id, {$studentIdCol} AS student_id, roll_no,
                {$studentNameCol} AS student_name,
                {$courseCol} AS course_name,
-               admission_date, status, course_fees, fees_paid, fees_pending
+               material_type, ho_share_snapshot,
+               admission_date, status
         FROM admissions
         WHERE atc_id = ?
         ORDER BY admission_date DESC
         LIMIT 10
     ");
     $st->execute([$atcId]);
-    $recentStudents = $st->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $aid = (int)($row['id'] ?? 0);
+        $snap = (float)($row['ho_share_snapshot'] ?? 0);
+        $row['ho_share_amount'] = function_exists('resolveAdmissionHoShareAmount')
+            ? resolveAdmissionHoShareAmount((string)($row['course_name'] ?? ''), $shareMap, $defaultShare, $snap > 0 ? $snap : null, $row['material_type'] ?? null)
+            : 0.0;
+        $row['ho_share_is_paid'] = !empty($paidIds[$aid]);
+        $recentStudents[] = $row;
+    }
 
     $st = $pdo->prepare("
-        SELECT {$courseCol} AS course_name,
-               COUNT(*) AS student_count,
-               SUM(course_fees - discount_amount) AS total_fees,
-               SUM(fees_paid) AS collected,
-               SUM(fees_pending) AS pending
+        SELECT id, {$courseCol} AS course_name, material_type, ho_share_snapshot
         FROM admissions
         WHERE atc_id = ? AND status = 'Active'
-        GROUP BY {$courseCol}
-        ORDER BY student_count DESC
     ");
     $st->execute([$atcId]);
-    $courseBreakdown = $st->fetchAll(PDO::FETCH_ASSOC);
+    $byCourse = [];
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $cname = (string)($row['course_name'] ?? 'N/A');
+        if (!isset($byCourse[$cname])) {
+            $byCourse[$cname] = ['course_name' => $cname, 'student_count' => 0, 'total_share' => 0.0, 'share_paid' => 0.0, 'share_pending' => 0.0];
+        }
+        $aid = (int)($row['id'] ?? 0);
+        $snap = (float)($row['ho_share_snapshot'] ?? 0);
+        $amt = function_exists('resolveAdmissionHoShareAmount')
+            ? resolveAdmissionHoShareAmount($cname, $shareMap, $defaultShare, $snap > 0 ? $snap : null, $row['material_type'] ?? null)
+            : 0.0;
+        $byCourse[$cname]['student_count']++;
+        $byCourse[$cname]['total_share'] += $amt;
+        if (!empty($paidIds[$aid])) {
+            $byCourse[$cname]['share_paid'] += $amt;
+        } else {
+            $byCourse[$cname]['share_pending'] += $amt;
+        }
+    }
+    usort($byCourse, static fn($a, $b) => $b['student_count'] <=> $a['student_count']);
+    $courseBreakdown = $byCourse;
 } catch (Exception $e) {}
 
 $money = static function ($n): string {
@@ -448,14 +485,14 @@ $pageTitle = $atc['name'] ?? 'ATC Details';
                         <div class="sub">Active: <?= (int)($admissionStats['active_students'] ?? 0) ?></div>
                     </div>
                     <div class="stat-card s2">
-                        <div class="lbl">Total Collected</div>
-                        <div class="val"><?= $money($admissionStats['total_collected'] ?? 0) ?></div>
-                        <div class="sub"><?= $collectionRate ?>% of total</div>
+                        <div class="lbl">Share Received</div>
+                        <div class="val"><?= $money($shareStats['total_received'] ?? 0) ?></div>
+                        <div class="sub"><?= $shareRate ?>% of share</div>
                     </div>
                     <div class="stat-card s3">
-                        <div class="lbl">Pending Fees</div>
-                        <div class="val"><?= $money($admissionStats['total_pending'] ?? 0) ?></div>
-                        <div class="sub">Outstanding amount</div>
+                        <div class="lbl">Pending Share</div>
+                        <div class="val"><?= $money($shareStats['total_pending'] ?? 0) ?></div>
+                        <div class="sub">Awaiting completion</div>
                     </div>
                     <div class="stat-card s4">
                         <div class="lbl">Total Inquiries</div>
@@ -479,9 +516,9 @@ $pageTitle = $atc['name'] ?? 'ATC Details';
                             <tr>
                                 <th>Course Name</th>
                                 <th>Students</th>
-                                <th>Total Fees</th>
-                                <th>Collected</th>
-                                <th>Pending</th>
+                                <th>Total HO Share</th>
+                                <th>Share Received</th>
+                                <th>Share Pending</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -489,9 +526,9 @@ $pageTitle = $atc['name'] ?? 'ATC Details';
                             <tr>
                                 <td><strong><?= htmlspecialchars((string)$course['course_name']) ?></strong></td>
                                 <td><?= (int)$course['student_count'] ?></td>
-                                <td><?= $money($course['total_fees'] ?? 0) ?></td>
-                                <td class="fee-ok"><?= $money($course['collected'] ?? 0) ?></td>
-                                <td class="fee-pending"><?= $money($course['pending'] ?? 0) ?></td>
+                                <td><?= $money($course['total_share'] ?? 0) ?></td>
+                                <td class="fee-ok"><?= $money($course['share_paid'] ?? 0) ?></td>
+                                <td class="fee-pending"><?= $money($course['share_pending'] ?? 0) ?></td>
                             </tr>
                         <?php endforeach; ?>
                         </tbody>
@@ -516,8 +553,8 @@ $pageTitle = $atc['name'] ?? 'ATC Details';
                                 <th>Name</th>
                                 <th>Course</th>
                                 <th>Admission Date</th>
-                                <th>Fees Paid</th>
-                                <th>Pending</th>
+                                <th>HO Share</th>
+                                <th>Share Status</th>
                                 <th>Status</th>
                             </tr>
                         </thead>
@@ -526,14 +563,15 @@ $pageTitle = $atc['name'] ?? 'ATC Details';
                             $stuStatus = (string)($student['status'] ?? '');
                             $stuClass = strtolower($stuStatus) === 'active' ? 'active' : 'inactive';
                             $admDate = !empty($student['admission_date']) ? date('d M Y', strtotime($student['admission_date'])) : '—';
+                            $sharePaid = !empty($student['ho_share_is_paid']);
                         ?>
                             <tr>
                                 <td><?= htmlspecialchars((string)$student['student_id']) ?></td>
                                 <td><strong><?= htmlspecialchars(trim(preg_replace('/\s+/', ' ', (string)$student['student_name']))) ?></strong></td>
                                 <td><?= htmlspecialchars((string)$student['course_name']) ?></td>
                                 <td><?= htmlspecialchars($admDate) ?></td>
-                                <td class="fee-ok"><?= $money($student['fees_paid'] ?? 0) ?></td>
-                                <td class="fee-pending"><?= $money($student['fees_pending'] ?? 0) ?></td>
+                                <td class="<?= $sharePaid ? 'fee-ok' : 'fee-pending' ?>"><?= $money($student['ho_share_amount'] ?? 0) ?></td>
+                                <td><span class="status-pill <?= $sharePaid ? 'active' : 'inactive' ?>"><span class="dot"></span><?= $sharePaid ? 'Paid' : 'Pending' ?></span></td>
                                 <td><span class="status-pill <?= $stuClass ?>"><span class="dot"></span><?= htmlspecialchars($stuStatus) ?></span></td>
                             </tr>
                         <?php endforeach; ?>
