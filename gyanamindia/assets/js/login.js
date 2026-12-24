@@ -127,6 +127,7 @@ document.addEventListener('DOMContentLoaded', () => {
             dots.forEach((dot, i) => {
                 const on = i === current;
                 dot.classList.toggle('is-on', on);
+                dot.setAttribute('aria-selected', on ? 'true' : 'false');
                 if (on) dot.setAttribute('aria-current', 'true');
                 else dot.removeAttribute('aria-current');
             });

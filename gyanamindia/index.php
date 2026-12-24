@@ -93,16 +93,16 @@ $csrfToken = generateCSRFToken();
         <div class="edu-foot">
             <div class="edu-caption" id="eduCaption">Abacus</div>
             <div class="edu-dots" role="tablist" aria-label="Education programs">
-                <button type="button" class="edu-dot is-on" data-label="Abacus" aria-label="Abacus"></button>
-                <button type="button" class="edu-dot" data-label="Vedic Maths" aria-label="Vedic Maths"></button>
-                <button type="button" class="edu-dot" data-label="Phonics" aria-label="Phonics"></button>
-                <button type="button" class="edu-dot" data-label="IT Learning" aria-label="IT Learning"></button>
+                <button type="button" class="edu-dot is-on" role="tab" aria-selected="true" data-label="Abacus" aria-label="Abacus"></button>
+                <button type="button" class="edu-dot" role="tab" aria-selected="false" data-label="Vedic Maths" aria-label="Vedic Maths"></button>
+                <button type="button" class="edu-dot" role="tab" aria-selected="false" data-label="Phonics" aria-label="Phonics"></button>
+                <button type="button" class="edu-dot" role="tab" aria-selected="false" data-label="IT Learning" aria-label="IT Learning"></button>
             </div>
         </div>
     </div>
 
     <!-- ── Right Panel: Login Form ── -->
-    <div class="login-right">
+    <main class="login-right">
         <div class="form-container">
 
             <div class="form-header">
@@ -209,16 +209,16 @@ $csrfToken = generateCSRFToken();
             <div class="login-footer">
                 &copy; <?= date('Y') ?> Gyanam India Educational Services
                 <div style="margin-top:.55rem;display:flex;flex-wrap:wrap;gap:.35rem .75rem;justify-content:center;font-size:.72rem;line-height:1.4">
-                    <a href="about-us" style="color:inherit;opacity:.85">About</a>
-                    <a href="pricing" style="color:inherit;opacity:.85">Pricing</a>
-                    <a href="privacy-policy" style="color:inherit;opacity:.85">Privacy</a>
-                    <a href="terms-and-conditions" style="color:inherit;opacity:.85">Terms</a>
-                    <a href="refund-policy" style="color:inherit;opacity:.85">Refunds</a>
-                    <a href="contact-us" style="color:inherit;opacity:.85">Contact</a>
+                    <a href="about-us" style="color:inherit;text-decoration:underline;text-underline-offset:2px">About</a>
+                    <a href="pricing" style="color:inherit;text-decoration:underline;text-underline-offset:2px">Pricing</a>
+                    <a href="privacy-policy" style="color:inherit;text-decoration:underline;text-underline-offset:2px">Privacy</a>
+                    <a href="terms-and-conditions" style="color:inherit;text-decoration:underline;text-underline-offset:2px">Terms</a>
+                    <a href="refund-policy" style="color:inherit;text-decoration:underline;text-underline-offset:2px">Refunds</a>
+                    <a href="contact-us" style="color:inherit;text-decoration:underline;text-underline-offset:2px">Contact</a>
                 </div>
             </div>
         </div>
-    </div>
+    </main>
 
 </div>
 
