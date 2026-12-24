@@ -1,7 +1,8 @@
 <?php
 /**
  * Public certificate verification page (no login).
- * URL: /verify_certificate.php?t={token}
+ * URL: /verify_certificate.php?t={token}        (official certificate)
+ *      /verify_certificate.php?pt={token}       (provisional certificate)
  * Also supports ?cert_no=GIIT20263
  */
 require_once __DIR__ . '/config/db.php';
@@ -9,6 +10,7 @@ require_once __DIR__ . '/includes/functions.php';
 
 $pdo = getDBConnection();
 $token = trim((string)($_GET['t'] ?? ''));
+$provToken = trim((string)($_GET['pt'] ?? ''));
 $certNoQ = trim((string)($_GET['cert_no'] ?? ''));
 $isSampleVerify = isset($_GET['sample']) && (string)$_GET['sample'] === '1';
 
@@ -16,6 +18,9 @@ $record = null;
 $lookupMode = '';
 $verified = false;
 $isSampleDisplay = false;
+$isProvisionalDisplay = false;
+$isProvisionalExpired = false;
+$provValidTill = '';
 
 if ($isSampleVerify) {
     // Demo / Sample Certificate QR — no DB row; layout-only verification preview
@@ -38,6 +43,24 @@ if ($isSampleVerify) {
         'photo_path' => '',
         'admission_id' => null,
     ];
+} elseif ($provToken !== '') {
+    $isProvisionalDisplay = true;
+    $record = findProvisionalCertificateByToken($pdo, $provToken);
+    $lookupMode = 'provisional';
+    if (is_array($record) && !empty($record['id'])) {
+        $provValidTill = trim((string)($record['valid_till'] ?? ''));
+        if (!empty($record['issue_date'])) {
+            $oneMonthTill = date('Y-m-d', strtotime('+1 month', strtotime((string)$record['issue_date'])));
+            if ($provValidTill === '' || $oneMonthTill < $provValidTill) {
+                $provValidTill = $oneMonthTill;
+            }
+        }
+        $todayTs = strtotime(date('Y-m-d') . ' 00:00:00');
+        $validTillTs = $provValidTill !== '' ? strtotime($provValidTill . ' 00:00:00') : false;
+        if ($validTillTs !== false && $todayTs > $validTillTs) {
+            $isProvisionalExpired = true;
+        }
+    }
 } elseif ($token !== '') {
     $record = findIssuedCertificateByToken($pdo, $token);
     $lookupMode = 'token';
@@ -49,9 +72,15 @@ if ($isSampleVerify) {
 if (!$isSampleDisplay) {
     $verified = is_array($record) && !empty($record['id']);
 }
-$pageTitle = $isSampleDisplay
-    ? 'Sample Certificate Preview'
-    : ($verified ? 'Verified Certificate' : 'Certificate Verification');
+if ($isSampleDisplay) {
+    $pageTitle = 'Sample Certificate Preview';
+} elseif ($isProvisionalDisplay && $verified) {
+    $pageTitle = $isProvisionalExpired ? 'Expired Provisional Certificate' : 'Verified Provisional Certificate';
+} elseif ($verified) {
+    $pageTitle = 'Verified Certificate';
+} else {
+    $pageTitle = $isProvisionalDisplay ? 'Provisional Certificate Verification' : 'Certificate Verification';
+}
 
 $brandKey = ($verified && (($record['brand'] ?? '') === 'abacus')) ? 'abacus' : 'it';
 $logoUrl = admissionFormBrandLogoUrl($brandKey, 'root');
@@ -84,6 +113,9 @@ $orgName = $brandKey === 'abacus'
             --ok: #047857;
             --ok-bg: #ecfdf5;
             --ok-border: #6ee7b7;
+            --warn: #92400e;
+            --warn-bg: #fffbeb;
+            --warn-border: #fcd34d;
             --bad: #b91c1c;
             --bad-bg: #fef2f2;
             --bad-border: #fca5a5;
@@ -147,8 +179,11 @@ $orgName = $brandKey === 'abacus'
             margin-bottom: .9rem;
         }
         .banner.ok { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-border); }
+        .banner.warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }
         .banner.bad { background: var(--bad-bg); color: var(--bad); border-color: var(--bad-border); }
         .banner svg { width: 22px; height: 22px; flex-shrink: 0; }
+        .banner-text { display: flex; flex-direction: column; gap: .12rem; min-width: 0; }
+        .banner-sub { font-size: .76rem; font-weight: 600; opacity: .9; }
         .card {
             background: var(--card);
             border: 1px solid var(--line);
@@ -212,6 +247,37 @@ $orgName = $brandKey === 'abacus'
             font-weight: 800;
             letter-spacing: .02em;
         }
+        .who .chip.prov {
+            background: var(--warn-bg);
+            color: var(--warn);
+            border: 1px solid var(--warn-border);
+            letter-spacing: .04em;
+        }
+        .who .chip.prov-expired {
+            background: var(--bad-bg);
+            color: var(--bad);
+            border: 1px solid var(--bad-border);
+            letter-spacing: .04em;
+        }
+        .prov-note {
+            margin: 0 1.15rem 1.05rem;
+            padding: .75rem .9rem;
+            border-radius: 12px;
+            font-size: .8rem;
+            font-weight: 600;
+            line-height: 1.45;
+            border: 1px solid var(--warn-border);
+            background: var(--warn-bg);
+            color: var(--warn);
+        }
+        .prov-note.expired {
+            border-color: var(--bad-border);
+            background: var(--bad-bg);
+            color: var(--bad);
+        }
+        .marks.single { grid-template-columns: 1fr; }
+        .row .v.warn-val { color: var(--warn); }
+        .row .v.bad-val { color: var(--bad); }
         .rows { padding: .35rem 1.15rem 1rem; }
         .row {
             display: grid;
@@ -342,25 +408,43 @@ $orgName = $brandKey === 'abacus'
     <header class="brand">
         <img src="<?= htmlspecialchars($logoUrl) ?>" alt="<?= htmlspecialchars($orgName) ?>">
         <div class="org"><?= htmlspecialchars($orgName) ?></div>
-        <div class="sub">Official Certificate Verification</div>
+        <div class="sub"><?= $isProvisionalDisplay ? 'Provisional Certificate Verification' : 'Official Certificate Verification' ?></div>
     </header>
 
-    <?php if ($token === '' && $certNoQ === '' && !$isSampleDisplay): ?>
+    <?php if ($token === '' && $provToken === '' && $certNoQ === '' && !$isSampleDisplay): ?>
         <div class="banner bad">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
             <span>No certificate reference provided</span>
         </div>
         <div class="card"><p class="empty">Scan the QR code on the certificate, or enter the certificate number below.</p></div>
     <?php elseif ($verified): ?>
-        <div class="banner <?= $isSampleDisplay ? 'bad' : 'ok' ?>">
-            <?php if ($isSampleDisplay): ?>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-            <span>SAMPLE only — not an issued certificate</span>
-            <?php else: ?>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-            <span>Verified authentic certificate</span>
-            <?php endif; ?>
-        </div>
+        <?php if ($isSampleDisplay): ?>
+            <div class="banner bad">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                <span>SAMPLE only — not an issued certificate</span>
+            </div>
+        <?php elseif ($isProvisionalDisplay && $isProvisionalExpired): ?>
+            <div class="banner bad">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                <div class="banner-text">
+                    <span>Provisional Certificate Expired</span>
+                    <span class="banner-sub">Was valid till <?= htmlspecialchars(date('d M Y', strtotime($provValidTill))) ?> (1-month validity ended)</span>
+                </div>
+            </div>
+        <?php elseif ($isProvisionalDisplay): ?>
+            <div class="banner warn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                <div class="banner-text">
+                    <span>Verified Provisional Certificate</span>
+                    <span class="banner-sub">Temporary — valid for 1 month only (till <?= htmlspecialchars(date('d M Y', strtotime($provValidTill))) ?>)</span>
+                </div>
+            </div>
+        <?php else: ?>
+            <div class="banner ok">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                <span>Verified authentic certificate</span>
+            </div>
+        <?php endif; ?>
         <article class="card">
             <div class="card-top">
                 <?php if ($photoUrl !== ''): ?>
@@ -371,36 +455,75 @@ $orgName = $brandKey === 'abacus'
                 <div class="who">
                     <h1><?= htmlspecialchars((string)$record['student_name']) ?></h1>
                     <div class="course"><?= htmlspecialchars((string)$record['course']) ?></div>
-                    <span class="chip"><?= htmlspecialchars((string)$record['cert_no']) ?></span>
+                    <?php if ($isProvisionalDisplay): ?>
+                        <span class="chip <?= $isProvisionalExpired ? 'prov-expired' : 'prov' ?>">
+                            <?= $isProvisionalExpired ? 'EXPIRED PROVISIONAL' : 'PROVISIONAL CERTIFICATE' ?>
+                        </span>
+                    <?php else: ?>
+                        <span class="chip"><?= htmlspecialchars((string)$record['cert_no']) ?></span>
+                    <?php endif; ?>
                 </div>
             </div>
             <div class="rows">
+                <?php if ($isProvisionalDisplay): ?>
+                    <div class="row"><div class="k">Certificate type</div><div class="v <?= $isProvisionalExpired ? 'bad-val' : 'warn-val' ?>">Provisional (Valid for 1 month only)</div></div>
+                <?php endif; ?>
                 <div class="row"><div class="k">Registration ID</div><div class="v"><?= htmlspecialchars((string)($record['reg_id'] ?: '—')) ?></div></div>
                 <div class="row"><div class="k">Conducted at</div><div class="v"><?= htmlspecialchars(trim(($record['atc_name'] ?? '') . (!empty($record['atc_code']) ? ' (' . $record['atc_code'] . ')' : '')) ?: '—') ?></div></div>
                 <div class="row"><div class="k">Duration</div><div class="v"><?= htmlspecialchars((string)($record['duration'] ?: '—')) ?></div></div>
                 <div class="row"><div class="k">Date of issue</div><div class="v"><?= htmlspecialchars(date('d M Y', strtotime((string)$record['issue_date']))) ?></div></div>
+                <?php if ($isProvisionalDisplay && $provValidTill !== ''): ?>
+                    <div class="row"><div class="k">Valid till</div><div class="v <?= $isProvisionalExpired ? 'bad-val' : 'warn-val' ?>"><?= htmlspecialchars(date('d M Y', strtotime($provValidTill))) ?><?= $isProvisionalExpired ? ' (Expired)' : '' ?></div></div>
+                <?php endif; ?>
             </div>
-            <div class="marks">
-                <div class="mark">
-                    <div class="m-k">Marks obtained</div>
-                    <div class="m-v"><?= (int)$record['score'] ?>/100</div>
+            <?php
+                $hasNumericScore = !$isProvisionalDisplay
+                    || (array_key_exists('score', $record) && $record['score'] !== null && (int)$record['score'] > 0);
+                $gradeDisplay = trim((string)($record['grade'] ?? ''));
+            ?>
+            <?php if ($hasNumericScore): ?>
+                <div class="marks">
+                    <div class="mark">
+                        <div class="m-k">Marks obtained</div>
+                        <div class="m-v"><?= (int)$record['score'] ?>/100</div>
+                    </div>
+                    <div class="mark">
+                        <div class="m-k">Grade</div>
+                        <div class="m-v"><?= htmlspecialchars($gradeDisplay !== '' ? $gradeDisplay : 'Pass') ?></div>
+                    </div>
                 </div>
-                <div class="mark">
-                    <div class="m-k">Grade</div>
-                    <div class="m-v"><?= htmlspecialchars((string)$record['grade']) ?></div>
+            <?php else: ?>
+                <div class="marks single">
+                    <div class="mark">
+                        <div class="m-k"><?= $gradeDisplay !== '' ? 'Grade' : 'Exam result' ?></div>
+                        <div class="m-v"><?= htmlspecialchars($gradeDisplay !== '' ? $gradeDisplay : 'Passed') ?></div>
+                    </div>
                 </div>
-            </div>
+            <?php endif; ?>
+            <?php if ($isProvisionalDisplay): ?>
+                <div class="prov-note<?= $isProvisionalExpired ? ' expired' : '' ?>">
+                    <?php if ($isProvisionalExpired): ?>
+                        The 1-month validity of this Provisional Certificate has expired. Only the Final certificate issued by Head Office is valid.
+                    <?php else: ?>
+                        This is a <strong>Provisional Certificate</strong> valid for <strong>1 month only</strong>. Please collect the Final certificate issued by Head Office.
+                    <?php endif; ?>
+                </div>
+            <?php endif; ?>
         </article>
     <?php else: ?>
         <div class="banner bad">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
-            <span>Certificate not found or invalid</span>
+            <span><?= $isProvisionalDisplay ? 'Provisional certificate not found or invalid' : 'Certificate not found or invalid' ?></span>
         </div>
         <div class="card">
             <p class="empty">
-                <?= $lookupMode === 'token'
-                    ? 'This verification link is invalid or the certificate was never issued.'
-                    : 'No issued certificate matches that number. Check the number printed on the certificate.' ?>
+                <?php if ($lookupMode === 'provisional'): ?>
+                    This provisional certificate verification link is invalid or was never issued.
+                <?php elseif ($lookupMode === 'token'): ?>
+                    This verification link is invalid or the certificate was never issued.
+                <?php else: ?>
+                    No issued certificate matches that number. Check the number printed on the certificate.
+                <?php endif; ?>
             </p>
         </div>
     <?php endif; ?>
