@@ -364,9 +364,10 @@ if (function_exists('examIntegrationReady') && examIntegrationReady() && functio
     }
 }
 
-// Auto-mark schedules as Absent when the exam datetime has passed and there is no portal attempt.
+// Auto-mark schedules as Absent only after the scheduled day has ended (23:59:59 IST) with no portal attempt.
 $nowTs = time();
 $markAbsentIds = [];
+$revertScheduledIds = [];
 foreach ($students as $idx => $s) {
     $schedDate = trim((string)($s['sched_exam_date'] ?? ''));
     if ($schedDate === '') {
@@ -379,19 +380,29 @@ foreach ($students as $idx => $s) {
     if (!empty($examOutcome[(int)$s['id']])) {
         continue;
     }
-    $schedTime = trim((string)($s['sched_exam_time'] ?? ''));
-    if ($schedTime === '') {
-        $schedTime = '23:59:59';
-    } elseif (strlen($schedTime) === 5) {
-        $schedTime .= ':00';
+    $dayEnd = strtotime($schedDate . ' 23:59:59');
+    if ($dayEnd === false) {
+        continue;
     }
-    $when = strtotime($schedDate . ' ' . $schedTime);
-    if ($when === false || $when >= $nowTs) {
+    if ($dayEnd >= $nowTs) {
+        if ($localSt === 'Absent') {
+            $revertScheduledIds[] = (int)$s['id'];
+            $students[$idx]['sched_exam_status'] = 'Scheduled';
+        }
         continue;
     }
     $markAbsentIds[] = (int)$s['id'];
     $students[$idx]['sched_exam_status'] = 'Absent';
     $students[$idx]['not_conducted'] = true;
+}
+if ($revertScheduledIds !== [] && $atcId) {
+    try {
+        $revertScheduledIds = array_values(array_unique(array_filter($revertScheduledIds)));
+        $ph = implode(',', array_fill(0, count($revertScheduledIds), '?'));
+        $params = array_merge([(int)$atcId], $revertScheduledIds);
+        $pdo->prepare("UPDATE exam_schedules SET exam_status='Scheduled' WHERE atc_id=? AND exam_status='Absent' AND admission_id IN ($ph)")
+            ->execute($params);
+    } catch (Throwable $e) { /* ignore */ }
 }
 if ($markAbsentIds !== [] && $atcId) {
     try {
@@ -601,16 +612,10 @@ header('Content-Type: text/html; charset=UTF-8');
                                         $doneLabel = 'Exam done';
                                     }
                                     $schedDate = trim((string)($student['sched_exam_date'] ?? ''));
-                                    $schedTime = trim((string)($student['sched_exam_time'] ?? ''));
-                                    if ($schedTime === '') {
-                                        $schedTime = '23:59:59';
-                                    } elseif (strlen($schedTime) === 5) {
-                                        $schedTime .= ':00';
-                                    }
-                                    $schedulePast = $schedDate !== '' && ($st = strtotime($schedDate . ' ' . $schedTime)) !== false && $st < $nowTs;
+                                    $schedulePast = $schedDate !== '' && ($st = strtotime($schedDate . ' 23:59:59')) !== false && $st < $nowTs;
                                     $notConducted = $ticketReady && $canGenerate && !$hasAttempt
                                         && !in_array($localStatus, ['Passed', 'Failed', 'Appeared'], true)
-                                        && ($schedulePast || $localStatus === 'Absent' || !empty($student['not_conducted']));
+                                        && $schedulePast;
                                     $doneClass = $doneLabel === 'Passed' ? 'pass' : ($doneLabel === 'Failed' ? 'fail' : 'done');
                                     $doneText = ($doneLabel === 'Passed' || $doneLabel === 'Exam done') ? 'Exam Done' : $doneLabel;
                                     $fullName = studentDisplayNameFrom($student);
