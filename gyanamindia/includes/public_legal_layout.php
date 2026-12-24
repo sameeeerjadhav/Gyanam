@@ -19,6 +19,7 @@ if (!isset($pageTitle) || !isset($pageBody)) {
 
 $pageHeading = $pageHeading ?? $pageTitle;
 $pageUpdated = $pageUpdated ?? date('j F Y');
+$pageDescription = $pageDescription ?? ($pageTitle . ' — Gyanam India Educational Services official portal.');
 $base = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? ''), '/\\');
 if ($base === '' || $base === '.') {
     $base = '';
@@ -41,10 +42,13 @@ $current = basename($_SERVER['SCRIPT_NAME'] ?? '', '.php');
 
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="<?= htmlspecialchars($pageDescription) ?>">
     <meta name="robots" content="index,follow">
     <title><?= htmlspecialchars($pageTitle) ?> — Gyanam India Educational Services</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+    <noscript><link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
     <style>
         :root {
             --bg: #f3f5fb;
@@ -69,6 +73,7 @@ $current = basename($_SERVER['SCRIPT_NAME'] ?? '', '.php');
         }
         a { color: var(--brand2); text-decoration: none; }
         a:hover { text-decoration: underline; }
+        .card p a, .card li a { color: #312e81; text-decoration: underline; text-underline-offset: 2px; }
         .top {
             background: linear-gradient(135deg, #312e81, #4361ee);
             color: #fff;

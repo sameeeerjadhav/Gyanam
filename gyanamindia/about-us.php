@@ -2,6 +2,7 @@
 $pageTitle = 'About Us';
 $pageHeading = 'About Us';
 $pageUpdated = '8 September 2026';
+$pageDescription = 'Learn about Gyanam India Educational Services, our Abacus, Vedic Maths, Phonics, and IT learning programs, and our official operations portal.';
 ob_start();
 ?>
 <p><strong>Gyanam India Educational Services</strong> is an education organisation focused on brain-development and skill programs such as Abacus, Vedic Maths, Phonics, and IT learning through a network of authorised centres across India.</p>
