@@ -16,9 +16,9 @@ $userName = sanitize(getUserName());
 $atcId = (int)($_SESSION['atc_id'] ?? 0);
 $atcCode = examPortalAtcCodeFromSession($pdo);
 
-$type = strtolower(trim((string)($_GET['type'] ?? 'documents')));
+$type = strtolower(trim((string)($_GET['type'] ?? 'question_banks')));
 if (!in_array($type, ['documents', 'banners', 'question_banks'], true)) {
-    $type = 'documents';
+    $type = 'question_banks';
 }
 
 $searchTerm = trim((string)($_GET['search'] ?? ''));
@@ -193,9 +193,9 @@ function bannerIsVideo(string $path): bool {
 }
 
 $tabMeta = [
+    'question_banks' => 'Question Banks',
     'documents' => 'Documents',
     'banners' => 'Banners',
-    'question_banks' => 'Question Banks',
 ];
 ?>
 <!DOCTYPE html>
