@@ -3,7 +3,7 @@
  * Runs BEFORE getExamQuestions so the live timer does not start early.
  * Final "Start Exam" click is used as the user gesture for fullscreen / camera.
  */
-import ApiClient from '../services/APIClient.js?v=8';
+import ApiClient from '../services/APIClient.js?v=15';
 
 const SLOT_LABELS = {
   SLOT1: 'Slot 1 (Morning)',

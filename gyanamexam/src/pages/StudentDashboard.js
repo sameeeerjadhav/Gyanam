@@ -6,7 +6,7 @@
 import { ExamHistoryModule } from '../modules/ExamHistoryModule.js';
 import { CertificationModule } from '../modules/CertificationModule.js';
 import { AuthenticationModule } from '../services/AuthenticationModule.js';
-import ApiClient from '../services/APIClient.js';
+import ApiClient from '../services/APIClient.js?v=15';
 import modalService from '../services/ModalService.js';
 
 export class StudentDashboard {

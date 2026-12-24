@@ -11,7 +11,7 @@
  * Requirements: 13.1, 13.2, 13.3, 13.4, 13.5, 30.4
  */
 
-import { APIClient } from '../services/APIClient.js';
+import { APIClient } from '../services/APIClient.js?v=15';
 
 export class CertificationModule {
   /**

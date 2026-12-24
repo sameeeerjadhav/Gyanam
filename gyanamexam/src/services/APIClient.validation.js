@@ -3,7 +3,7 @@
  * Run this in a browser console to verify all methods work correctly
  */
 
-import APIClient from './APIClient.js';
+import APIClient from './APIClient.js?v=15';
 
 async function validateAPIClient() {
   console.log('🧪 Starting APIClient Validation...\n');

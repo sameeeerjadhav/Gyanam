@@ -6,7 +6,7 @@
  * - "View Details" button opens a modal with a full score breakdown
  */
 
-import { APIClient } from '../services/APIClient.js';
+import { APIClient } from '../services/APIClient.js?v=15';
 
 export class ExamHistoryModule {
   constructor(apiClient = null) {
@@ -18,7 +18,7 @@ export class ExamHistoryModule {
     this.container = container;
     try {
       this._renderLoading();
-      const ApiClient = (await import('../services/APIClient.js')).default;
+      const ApiClient = (await import('../services/APIClient.js?v=15')).default;
       const raw = await ApiClient.getMyHistory().catch(() => []);
       this.examHistory = Array.isArray(raw) ? raw : [];
       this.render();

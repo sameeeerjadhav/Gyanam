@@ -4,7 +4,7 @@
  * Wraps ApiClient login/logout and manages session state in localStorage.
  */
 
-import ApiClient from './APIClient.js';
+import ApiClient from './APIClient.js?v=15';
 
 // Ensure student portal always uses its own isolated storage keys
 ApiClient.setScope('student');

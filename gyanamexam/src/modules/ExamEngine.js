@@ -10,7 +10,7 @@ import { QuestionView } from '../components/QuestionView.js';
 import StateManager from '../services/StateManager.js';
 import StorageService from '../services/StorageService.js';
 import SecurityMonitor from '../services/SecurityMonitor.js';
-import APIClient from '../services/APIClient.js';
+import APIClient from '../services/APIClient.js?v=15';
 import modalService from '../services/ModalService.js';
 import { parseExamConfig } from '../utils/examConfigParser.js';
 import { selectRandomQuestions } from '../utils/random.js';

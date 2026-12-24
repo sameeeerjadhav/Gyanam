@@ -6,7 +6,7 @@
  * Modern UI with progress bar, polished option cards, and responsive layout.
  */
 
-import ApiClient from '../services/APIClient.js';
+import ApiClient from '../services/APIClient.js?v=15';
 import modalService from '../services/ModalService.js';
 import ProctoringService from '../services/ProctoringService.js?v=2';
 import { QuestionView } from '../components/QuestionView.js?v=13';
