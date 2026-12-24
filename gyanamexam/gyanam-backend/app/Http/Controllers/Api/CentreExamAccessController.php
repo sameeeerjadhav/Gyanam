@@ -41,8 +41,11 @@ class CentreExamAccessController extends Controller
             'scope' => 'nullable|in:all,students',
             'student_ids' => 'nullable|array|max:500',
             'student_ids.*' => 'integer',
+            'hours' => 'nullable|integer|min:1|max:12',
         ]);
         $password = (string) $data['password'];
+        $hours = isset($data['hours']) ? (int) $data['hours'] : 3;
+        $hoursLabel = $hours === 1 ? '1 hour' : $hours . ' hours';
 
         if (!Hash::check($password, (string) $user->password)) {
             return response()->json(['message' => 'Password is not correct.'], 422);
@@ -66,13 +69,13 @@ class CentreExamAccessController extends Controller
             }
         }
 
-        $status = CentreExamAccess::open($centre, (int) $user->id, 3, $scope, $studentIds);
+        $status = CentreExamAccess::open($centre, (int) $user->id, $hours, $scope, $studentIds);
         $who = $scope === 'students'
             ? count($studentIds) . ' selected student(s)'
             : 'all students at your centre';
 
         return response()->json(array_merge($status, [
-            'message' => 'Main exams are open for ' . $who . ' for 3 hours.',
+            'message' => 'Main exams are open for ' . $who . ' for ' . $hoursLabel . '.',
         ]));
     }
 
@@ -139,6 +142,7 @@ class CentreExamAccessController extends Controller
             'password' => 'required|string|max:200',
             'centres' => 'required|array|min:1|max:100',
             'centres.*' => 'string|max:255',
+            'hours' => 'nullable|integer|min:1|max:12',
         ]);
         if (!Hash::check($data['password'], (string) $user->password)) {
             return response()->json(['message' => 'Password is not correct.'], 422);
@@ -148,10 +152,12 @@ class CentreExamAccessController extends Controller
         if ($chosen === []) {
             return response()->json(['message' => 'Select at least one ATC.'], 422);
         }
-        $count = CentreExamAccess::openMany($chosen, (int) $user->id, 3);
+        $hours = isset($data['hours']) ? (int) $data['hours'] : 3;
+        $hoursLabel = $hours === 1 ? '1 hour' : $hours . ' hours';
+        $count = CentreExamAccess::openMany($chosen, (int) $user->id, $hours);
 
         return response()->json([
-            'message' => 'Main exams are open for ' . $count . ' ATC(s) for 3 hours.',
+            'message' => 'Main exams are open for ' . $count . ' ATC(s) for ' . $hoursLabel . '.',
             'count' => $count,
         ]);
     }

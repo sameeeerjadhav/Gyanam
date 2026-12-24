@@ -46,7 +46,7 @@ class CentreExamAccess
 
     public static function open(string $centre, int $userId, int $hours = 3, string $scope = 'all', array $studentIds = []): array
     {
-        $hours = max(1, min(6, $hours));
+        $hours = max(1, min(12, $hours));
         $scope = $scope === 'students' ? 'students' : 'all';
         $now = now();
         $row = [
@@ -74,7 +74,7 @@ class CentreExamAccess
      */
     public static function openMany(array $centres, int $userId, int $hours = 3): int
     {
-        $hours = max(1, min(6, $hours));
+        $hours = max(1, min(12, $hours));
         $now = now();
         $row = [
             'opened_at' => $now->toIso8601String(),
