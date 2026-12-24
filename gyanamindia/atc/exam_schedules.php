@@ -102,7 +102,21 @@ try {
 
 function examScheduleStatusIsDone(string $status): bool
 {
-    return in_array($status, ['Passed', 'Failed', 'Absent', 'Appeared'], true);
+    return in_array($status, ['Passed', 'Failed', 'Appeared'], true);
+}
+
+/** Derive slot (Morning / Afternoon / Evening) from 24-hour HH:MM time. */
+function examScheduleSlotFromTime(string $time24): string
+{
+    $parts = preg_split('/[:.]/', trim($time24));
+    $h = isset($parts[0]) ? (int)$parts[0] : 10;
+    if ($h < 12) {
+        return 'Morning';
+    }
+    if ($h < 17) {
+        return 'Afternoon';
+    }
+    return 'Evening';
 }
 
 function examScheduleResultLabel(array $sub): string
@@ -192,6 +206,23 @@ function examScheduleApplyResults(PDO $pdo, int $atcId, array $students): array
         $id = (int)$s['id'];
         $label = $outcomes[$id] ?? '';
         $current = (string)($s['exam_status'] ?? '');
+        $examDate = trim((string)($s['exam_date'] ?? ''));
+        $dayEnd = $examDate !== '' ? strtotime($examDate . ' 23:59:59') : false;
+        $dayEnded = ($dayEnd !== false && $dayEnd < $now);
+
+        // Do not mark Absent before the scheduled day has ended.
+        if ($label === 'Absent' && !$dayEnded) {
+            $label = '';
+        }
+        if ($current === 'Absent' && $label === '' && $examDate !== '' && !$dayEnded) {
+            try {
+                $pdo->prepare("UPDATE exam_schedules SET exam_status = 'Scheduled' WHERE admission_id = ? AND atc_id = ? AND exam_status = 'Absent'")
+                    ->execute([$id, $atcId]);
+            } catch (Throwable $e) {
+            }
+            $s['exam_status'] = 'Scheduled';
+            $current = 'Scheduled';
+        }
         if (in_array($label, ['Passed', 'Failed', 'Absent'], true) && $current !== $label && !($current === 'Passed' && $label !== 'Passed')) {
             try {
                 $upd = $pdo->prepare("UPDATE exam_schedules SET exam_status = ? WHERE admission_id = ? AND atc_id = ?");
@@ -207,20 +238,7 @@ function examScheduleApplyResults(PDO $pdo, int $atcId, array $students): array
                 }
             }
         }
-        if (examScheduleStatusIsDone((string)($s['exam_status'] ?? '')) || $label !== '') {
-            $done[$id] = true;
-            continue;
-        }
-        $examDate = trim((string)($s['exam_date'] ?? ''));
-        if ($examDate === '') {
-            continue;
-        }
-        $examTime = trim((string)($s['exam_time'] ?? ''));
-        if ($examTime === '') {
-            $examTime = '23:59:59';
-        }
-        $when = strtotime($examDate . ' ' . $examTime);
-        if ($when !== false && $when < $now) {
+        if (examScheduleStatusIsDone((string)($s['exam_status'] ?? '')) || examScheduleStatusIsDone($label)) {
             $done[$id] = true;
         }
     }
@@ -260,7 +278,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $admId = intval($_POST['admission_id'] ?? 0);
                 $date = trim($_POST['exam_date'] ?? '');
                 $time = trim($_POST['exam_time'] ?? '10:00');
-                $slot = trim($_POST['exam_slot'] ?? 'Morning');
+                $slot = examScheduleSlotFromTime($time);
                 $hall = trim($_POST['exam_hall'] ?? '');
                 $examName = trim($_POST['exam_name'] ?? '');
                 $examPortalId = intval($_POST['exam_portal_id'] ?? 0) ?: null;
@@ -285,7 +303,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $ex = $pdo->prepare("SELECT id FROM exam_schedules WHERE admission_id = ? AND atc_id = ?");
                 $ex->execute([$admId, $atcId]);
                 if ($row = $ex->fetch()) {
-                    $pdo->prepare("UPDATE exam_schedules SET exam_date=?,exam_time=?,exam_slot=?,exam_hall=?,exam_name=?,exam_portal_id=?,allowed_attempts=? WHERE id=?")
+                    $pdo->prepare("UPDATE exam_schedules SET exam_date=?,exam_time=?,exam_slot=?,exam_hall=?,exam_name=?,exam_portal_id=?,allowed_attempts=?,exam_status=IF(exam_status='Absent','Scheduled',exam_status) WHERE id=?")
                         ->execute([$date, $time, $slot, $hall, $examName, $examPortalId, $allowedAttempts, $row['id']]);
                 } else {
                     $pdo->prepare("INSERT INTO exam_schedules(admission_id,atc_id,exam_date,exam_time,exam_slot,exam_hall,exam_name,exam_portal_id,allowed_attempts) VALUES(?,?,?,?,?,?,?,?,?)")
@@ -307,7 +325,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                     $syncName,
                                     $syncAtcCode,
                                     $portalSlot,
-                                    'MORNING',
+                                    strtoupper($slot),
                                     function_exists('examPortalAbsolutePhotoUrl') ? examPortalAbsolutePhotoUrl($admRow['photo'] ?? null) : null,
                                     $admRow['course'] ?? null
                                 );
@@ -316,7 +334,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                             if ($esRes['success'] && !empty($esRes['data'])) {
                                 foreach ($esRes['data'] as $es) {
                                     if (($es['identifier'] ?? '') === $admRow['registration_id'] && !empty($es['id'])) {
-                                        assignExamToStudent(intval($es['id']), $examPortalId);
+                                        assignExamToStudent(intval($es['id']), $examPortalId, $allowedAttempts);
                                         break;
                                     }
                                 }
@@ -349,7 +367,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $ids = json_decode($_POST['student_ids'] ?? '[]', true);
                 $date = trim($_POST['exam_date'] ?? '');
                 $time = trim($_POST['exam_time'] ?? '10:00');
-                $slot = trim($_POST['exam_slot'] ?? 'Morning');
+                $slot = examScheduleSlotFromTime($time);
                 $hall = trim($_POST['exam_hall'] ?? '');
                 $examName = trim($_POST['exam_name'] ?? '');
                 $examPortalId = intval($_POST['exam_portal_id'] ?? 0) ?: null;
@@ -379,7 +397,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     $ex = $pdo->prepare("SELECT id FROM exam_schedules WHERE admission_id = ? AND atc_id = ?");
                     $ex->execute([$admId, $atcId]);
                     if ($row = $ex->fetch()) {
-                        $pdo->prepare("UPDATE exam_schedules SET exam_date=?,exam_time=?,exam_slot=?,exam_hall=?,exam_name=?,exam_portal_id=?,allowed_attempts=? WHERE id=?")
+                        $pdo->prepare("UPDATE exam_schedules SET exam_date=?,exam_time=?,exam_slot=?,exam_hall=?,exam_name=?,exam_portal_id=?,allowed_attempts=?,exam_status=IF(exam_status='Absent','Scheduled',exam_status) WHERE id=?")
                             ->execute([$date, $time, $slot, $hall, $examName, $examPortalId, $allowedAttempts, $row['id']]);
                     } else {
                         $pdo->prepare("INSERT INTO exam_schedules(admission_id,atc_id,exam_date,exam_time,exam_slot,exam_hall,exam_name,exam_portal_id,allowed_attempts) VALUES(?,?,?,?,?,?,?,?,?)")
@@ -395,7 +413,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                     $syncName,
                                     $syncAtcCodeBulk,
                                     $portalSlotBulk,
-                                    'MORNING',
+                                    strtoupper($slot),
                                     function_exists('examPortalAbsolutePhotoUrl') ? examPortalAbsolutePhotoUrl($admRow['photo'] ?? null) : null,
                                     $admRow['course'] ?? null
                                 );
@@ -421,7 +439,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                     examApi_request('POST', '/assignments/bulk-assign', [
                                         'student_ids' => $portalStudentIds,
                                         'exam_id' => $examPortalId,
-                                        'max_attempts' => 1,
+                                        'max_attempts' => $allowedAttempts,
                                     ]);
                                 }
                             }
@@ -465,17 +483,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     exit;
                 }
                 $doneIds = examScheduleDoneIdSet($pdo, (int)$atcId, $ids);
+                $derivedSlot = examScheduleSlotFromTime($time);
                 $count = 0;
                 foreach ($ids as $admId) {
                     $admId = intval($admId);
                     if (!empty($doneIds[$admId])) {
                         continue;
                     }
-                    $pdo->prepare("UPDATE exam_schedules SET exam_time = ? WHERE admission_id = ? AND atc_id = ?")
-                        ->execute([$time, $admId, $atcId]);
+                    $pdo->prepare("UPDATE exam_schedules SET exam_time = ?, exam_slot = ? WHERE admission_id = ? AND atc_id = ?")
+                        ->execute([$time, $derivedSlot, $admId, $atcId]);
                     $count++;
                 }
-                echo json_encode(['success' => true, 'message' => "Updated timing for $count student(s)."]);
+                echo json_encode(['success' => true, 'message' => "Updated timing ($derivedSlot) for $count student(s)."]);
                 exit;
 
             case 'remove_schedule':
@@ -1206,6 +1225,7 @@ try {
             border-radius: 20px;
             width: 100%;
             max-width: 540px;
+            max-width: 680px;
             margin: 1rem;
             box-shadow: var(--es-shadow-lg), 0 0 0 1px rgba(0,0,0,.03);
             animation: esSlideUp .3s cubic-bezier(.4,0,.2,1);
@@ -1468,7 +1488,7 @@ try {
                 <div class="es-toolbar">
                     <div class="es-toolbar-left">
                         <select class="es-filter-select" id="esCourseFilter"
-                            onchange="location='?course='+this.value+'&status=<?= urlencode($statusFilter) ?>'">
+                            onchange="location='?course='+encodeURIComponent(this.value)+'&status=<?= urlencode($statusFilter) ?>'">
                             <option value="all" <?= $courseFilter === 'all' ? 'selected' : '' ?>>All Courses</option>
                             <?php foreach ($courses as $c): ?>
                                 <option value="<?= htmlspecialchars($c) ?>" <?= $courseFilter === $c ? 'selected' : '' ?>>
@@ -1587,6 +1607,12 @@ try {
                                         ?>
                                         <tr data-id="<?= $stu['id'] ?>"
                                             data-course="<?= htmlspecialchars(strtolower($stu['course'] ?? '')) ?>"
+                                            data-course-raw="<?= htmlspecialchars($stu['course'] ?? '') ?>"
+                                            data-exam-id="<?= intval($stu['exam_portal_id'] ?? 0) ?>"
+                                            data-exam-date="<?= htmlspecialchars($stu['exam_date'] ?? '') ?>"
+                                            data-exam-time="<?= htmlspecialchars($stu['exam_time'] ?? '') ?>"
+                                            data-exam-hall="<?= htmlspecialchars($stu['exam_hall'] ?? '') ?>"
+                                            data-attempts="<?= intval($stu['allowed_attempts'] ?? 1) ?>"
                                             data-search="<?= htmlspecialchars(strtolower($fullName . ' ' . $stu['roll_no'] . ' ' . $stu['registration_id'])) ?>">
                                             <td><?php if (!$examDone): ?><input type="checkbox" class="es-cb stu-cb" value="<?= $stu['id'] ?>"
                                                     onchange="updateBulkBar()"><?php endif; ?></td>
@@ -1628,8 +1654,10 @@ try {
                                                 <?= $isScheduled ? date('h:i A', strtotime($stu['exam_time'])) : '<span style="color:#94a3b8">—</span>' ?>
                                             </td>
                                             <td><?php
+                                            $slotVal = !empty($stu['exam_time'])
+                                                ? examScheduleSlotFromTime((string)$stu['exam_time'])
+                                                : (!empty($stu['exam_slot']) ? $stu['exam_slot'] : 'Morning');
                                             if ($isScheduled):
-                                                $slotVal = !empty($stu['exam_slot']) ? $stu['exam_slot'] : 'Morning';
                                                 $slotColors = ['Morning' => '#0ea5e9', 'Afternoon' => '#f59e0b', 'Evening' => '#7c3aed'];
                                                 $slotBg = ['Morning' => '#f0f9ff', 'Afternoon' => '#fffbeb', 'Evening' => '#f5f3ff'];
                                                 $slotBorder = ['Morning' => '#bae6fd', 'Afternoon' => '#fde68a', 'Evening' => '#c4b5fd'];
@@ -1660,7 +1688,7 @@ try {
                                                 <?php else: ?>
                                                 <div style="display:flex;gap:.3rem">
                                                     <button class="es-btn"
-                                                        onclick="openScheduleModal(<?= $stu['id'] ?>, '<?= htmlspecialchars(addslashes($fullName)) ?>', '<?= htmlspecialchars(addslashes($stu['exam_date'] ?? '')) ?>', '<?= htmlspecialchars(addslashes($stu['exam_time'] ?? '10:00')) ?>', '<?= htmlspecialchars(addslashes($stu['exam_slot'] ?? 'Morning')) ?>', '<?= htmlspecialchars(addslashes($stu['exam_hall'] ?? '')) ?>', <?= intval($stu['exam_portal_id'] ?? 0) ?>, <?= intval($stu['allowed_attempts'] ?? 1) ?>)"
+                                                        onclick="openScheduleModal(<?= $stu['id'] ?>, '<?= htmlspecialchars(addslashes($fullName)) ?>', '<?= htmlspecialchars(addslashes($stu['exam_date'] ?? '')) ?>', '<?= htmlspecialchars(addslashes($stu['exam_time'] ?? '10:00')) ?>', '<?= htmlspecialchars(addslashes($slotVal)) ?>', '<?= htmlspecialchars(addslashes($stu['exam_hall'] ?? '')) ?>', <?= intval($stu['exam_portal_id'] ?? 0) ?>, <?= intval($stu['allowed_attempts'] ?? 1) ?>)"
                                                         title="<?= $isScheduled ? 'Edit' : 'Schedule' ?>">
                                                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                                             stroke-width="2">
@@ -1682,7 +1710,7 @@ try {
                                                         </button>
                                                         <?php if (!empty($stu['mobile'])): ?>
                                                         <button class="es-btn" style="background:#dcfce7;border-color:#86efac;color:#16a34a"
-                                                            onclick="sendExamNotify('<?= htmlspecialchars(addslashes($fullName)) ?>', '<?= htmlspecialchars($stu['mobile']) ?>', '<?= htmlspecialchars(addslashes($stu['exam_date'])) ?>', '<?= htmlspecialchars(addslashes($stu['exam_time'] ?? '10:00')) ?>', '<?= htmlspecialchars(addslashes(!empty($stu['exam_slot']) ? $stu['exam_slot'] : 'Morning')) ?>', '<?= htmlspecialchars(addslashes($stu['exam_hall'] ?? '')) ?>', '<?= htmlspecialchars(addslashes($stu['exam_name'] ?? '')) ?>', '<?= htmlspecialchars(addslashes($stu['registration_id'] ?? '')) ?>')"
+                                                            onclick="sendExamNotify('<?= htmlspecialchars(addslashes($fullName)) ?>', '<?= htmlspecialchars($stu['mobile']) ?>', '<?= htmlspecialchars(addslashes($stu['exam_date'])) ?>', '<?= htmlspecialchars(addslashes($stu['exam_time'] ?? '10:00')) ?>', '<?= htmlspecialchars(addslashes($slotVal)) ?>', '<?= htmlspecialchars(addslashes($stu['exam_hall'] ?? '')) ?>', '<?= htmlspecialchars(addslashes($stu['exam_name'] ?? '')) ?>', '<?= htmlspecialchars(addslashes($stu['registration_id'] ?? '')) ?>')"
                                                             title="Send WhatsApp Exam Notification">
                                                             <svg viewBox="0 0 24 24" fill="currentColor" style="width:13px;height:13px">
                                                                 <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/>
@@ -1734,16 +1762,29 @@ try {
                 <div class="es-form-row full">
                     <div>
                         <label class="es-form-label">Select Exam <span style="color:#ef4444">*</span></label>
+                        <div style="display:flex;gap:.5rem;align-items:center;margin-bottom:.45rem;flex-wrap:wrap">
+                            <input type="text" class="es-form-input" id="schedExamSearch" placeholder="Search exam or course (e.g. CCPP, Python)..." autocomplete="off" style="flex:1;min-width:180px;padding:.45rem .65rem;font-size:.82rem">
+                            <label style="display:inline-flex;align-items:center;gap:.35rem;font-size:.76rem;font-weight:600;color:#475569;cursor:pointer;white-space:nowrap;user-select:none">
+                                <input type="checkbox" id="schedExamOnlyCourse" checked style="accent-color:#4f46e5">
+                                Matching course only
+                            </label>
+                            <span id="schedExamCount" style="font-size:.72rem;color:#64748b;white-space:nowrap"></span>
+                        </div>
                         <select class="es-form-select" id="schedExam">
                             <option value="" data-id="0">— Select an exam —</option>
                             <?php foreach ($portalExams as $pe):
                                 $isProctored = !empty($pe['proctored']);
                                 $modeLabel = $isProctored ? 'Proctored' : 'Normal';
+                                $peTitle = (string)($pe['title'] ?? $pe['exam_id'] ?? '');
+                                $peSubject = (string)($pe['subject'] ?? '');
+                                $peIsDemo = (!empty($pe['is_demo']) || stripos((string)($pe['exam_type'] ?? ''), 'demo') !== false || preg_match('/\bDEMO\b/i', $peTitle));
                             ?>
-                                <option value="<?= htmlspecialchars($pe['title'] ?? $pe['exam_id'] ?? '') ?>"
+                                <option value="<?= htmlspecialchars($peTitle) ?>"
                                         data-id="<?= intval($pe['id'] ?? 0) ?>"
-                                        data-proctored="<?= $isProctored ? '1' : '0' ?>">
-                                    <?= htmlspecialchars(($pe['title'] ?? 'Untitled') . ' — ' . ($pe['subject'] ?? '') . ' (' . ($pe['duration'] ?? '?') . ' min) · ' . $modeLabel) ?>
+                                        data-proctored="<?= $isProctored ? '1' : '0' ?>"
+                                        data-subject="<?= htmlspecialchars($peSubject) ?>"
+                                        data-is-demo="<?= $peIsDemo ? '1' : '0' ?>">
+                                    <?= htmlspecialchars(($peTitle ?: 'Untitled') . ' — ' . $peSubject . ' (' . ($pe['duration'] ?? '?') . ' min) · ' . $modeLabel) ?>
                                 </option>
                             <?php endforeach; ?>
                         </select>
@@ -1824,22 +1865,35 @@ try {
             <div class="es-modal-body">
                 <div class="es-notice">
                     <svg class="es-inline-icon" viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-                    <span>This will set the same exam, date, time, slot &amp; hall for all selected students.</span>
+                    <span>This will set the same exam, date, time, slot, hall &amp; allowed attempts for all selected students.</span>
                 </div>
                 <?php if (!empty($portalExams)): ?>
                 <div class="es-form-row full">
                     <div>
                         <label class="es-form-label">Select Exam <span style="color:#ef4444">*</span></label>
+                        <div style="display:flex;gap:.5rem;align-items:center;margin-bottom:.45rem;flex-wrap:wrap">
+                            <input type="text" class="es-form-input" id="bulkExamSearch" placeholder="Search exam or course (e.g. CCPP, Python)..." autocomplete="off" style="flex:1;min-width:180px;padding:.45rem .65rem;font-size:.82rem">
+                            <label style="display:inline-flex;align-items:center;gap:.35rem;font-size:.76rem;font-weight:600;color:#475569;cursor:pointer;white-space:nowrap;user-select:none">
+                                <input type="checkbox" id="bulkExamOnlyCourse" checked style="accent-color:#4f46e5">
+                                Matching course only
+                            </label>
+                            <span id="bulkExamCount" style="font-size:.72rem;color:#64748b;white-space:nowrap"></span>
+                        </div>
                         <select class="es-form-select" id="bulkExam">
                             <option value="" data-id="0">— Select an exam —</option>
                             <?php foreach ($portalExams as $pe):
                                 $isProctored = !empty($pe['proctored']);
                                 $modeLabel = $isProctored ? 'Proctored' : 'Normal';
+                                $peTitle = (string)($pe['title'] ?? $pe['exam_id'] ?? '');
+                                $peSubject = (string)($pe['subject'] ?? '');
+                                $peIsDemo = (!empty($pe['is_demo']) || stripos((string)($pe['exam_type'] ?? ''), 'demo') !== false || preg_match('/\bDEMO\b/i', $peTitle));
                             ?>
-                                <option value="<?= htmlspecialchars($pe['title'] ?? $pe['exam_id'] ?? '') ?>"
+                                <option value="<?= htmlspecialchars($peTitle) ?>"
                                         data-id="<?= intval($pe['id'] ?? 0) ?>"
-                                        data-proctored="<?= $isProctored ? '1' : '0' ?>">
-                                    <?= htmlspecialchars(($pe['title'] ?? 'Untitled') . ' — ' . ($pe['subject'] ?? '') . ' (' . ($pe['duration'] ?? '?') . ' min) · ' . $modeLabel) ?>
+                                        data-proctored="<?= $isProctored ? '1' : '0' ?>"
+                                        data-subject="<?= htmlspecialchars($peSubject) ?>"
+                                        data-is-demo="<?= $peIsDemo ? '1' : '0' ?>">
+                                    <?= htmlspecialchars(($peTitle ?: 'Untitled') . ' — ' . $peSubject . ' (' . ($pe['duration'] ?? '?') . ' min) · ' . $modeLabel) ?>
                                 </option>
                             <?php endforeach; ?>
                         </select>
@@ -1869,6 +1923,15 @@ try {
                     <div>
                         <label class="es-form-label">Exam Hall</label>
                         <input type="text" class="es-form-input" id="bulkHall" placeholder="e.g. Hall A">
+                    </div>
+                </div>
+                <div class="es-form-row">
+                    <div>
+                        <label class="es-form-label">Allowed Attempts <span style="font-size:.72rem;color:#64748b;font-weight:500">(max tries student can take this exam)</span></label>
+                        <input type="number" class="es-form-input" id="bulkAttempts" min="1" max="10" value="1" style="width:100px">
+                    </div>
+                    <div style="display:flex;align-items:flex-end;padding-bottom:.15rem">
+                        <p style="font-size:.78rem;color:#64748b;line-height:1.5">Set to <strong>1</strong> for standard single-attempt exams. Increase for re-attempt scenarios.</p>
                     </div>
                 </div>
             </div>
@@ -1949,30 +2012,214 @@ try {
             updateBulkBar();
         }
 
+        // ── Auto Slot from Time (Morning < 12:00, Afternoon 12:00–16:59, Evening >= 17:00) ──
+        function slotFromTime24(hhmm) {
+            const parts = String(hhmm || '10:00').split(/[:.]/);
+            let h = parseInt(parts[0], 10);
+            if (isNaN(h) || h < 0 || h > 23) h = 10;
+            if (h < 12) return 'Morning';
+            if (h < 17) return 'Afternoon';
+            return 'Evening';
+        }
+
+        function syncSlotFromTime(prefix, selectId) {
+            const sel = document.getElementById(selectId);
+            if (!sel || typeof Time12 === 'undefined') return;
+            sel.value = slotFromTime24(Time12.get(prefix, '10:00'));
+        }
+
+        function bindTimeSlotSync(prefix, selectId) {
+            ['Hour', 'Min', 'AmPm'].forEach(suffix => {
+                const el = document.getElementById(prefix + suffix);
+                if (el) {
+                    el.addEventListener('change', () => syncSlotFromTime(prefix, selectId));
+                }
+            });
+        }
+
+        bindTimeSlotSync('sched', 'schedSlot');
+        bindTimeSlotSync('bulk', 'bulkSlot');
+        bindTimeSlotSync('bulkBar', 'bulkSlotSelect');
+
+        // ── Searchable & Course-Filtered Exam Dropdowns ─────────────────────────────
+        const examPickerState = {};
+
+        function normalizeExamText(str) {
+            return String(str || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        }
+
+        function extractCourseCodes(course) {
+            const matches = String(course || '').match(/\(([^)]+)\)/g) || [];
+            return matches
+                .map(m => normalizeExamText(m.slice(1, -1)))
+                .filter(c => c.length >= 2);
+        }
+
+        function examMatchesCourse(opt, course) {
+            const c = normalizeExamText(course);
+            if (!c) return false;
+            const subj = normalizeExamText(opt.subject);
+            const title = normalizeExamText(opt.title);
+            if (subj && (subj === c || subj.includes(c) || c.includes(subj))) return true;
+            if (title && (title.includes(c) || c.includes(title))) return true;
+            const codes = extractCourseCodes(course);
+            for (const code of codes) {
+                if (subj && subj.includes(code)) return true;
+                if (title && title.includes(code)) return true;
+            }
+            return false;
+        }
+
+        function examMatchesAnyCourse(opt, courses) {
+            return (courses || []).some(c => examMatchesCourse(opt, c));
+        }
+
+        function pickDefaultExamId(options, courses) {
+            const matched = options.filter(o => o.id > 0 && examMatchesAnyCourse(o, courses));
+            if (matched.length === 0) return 0;
+            // Prefer exact subject match + MAIN (non-DEMO) exam
+            const normCourses = (courses || []).map(normalizeExamText).filter(Boolean);
+            const exactMain = matched.find(o => !o.isDemo && normCourses.includes(normalizeExamText(o.subject)));
+            if (exactMain) return exactMain.id;
+            const anyMain = matched.find(o => !o.isDemo);
+            if (anyMain) return anyMain.id;
+            return matched[0].id;
+        }
+
+        function initExamPicker(prefix) {
+            const sel = document.getElementById(prefix + 'Exam');
+            if (!sel || examPickerState[prefix]) return;
+            const searchEl = document.getElementById(prefix + 'ExamSearch');
+            const onlyCourseEl = document.getElementById(prefix + 'ExamOnlyCourse');
+            const countEl = document.getElementById(prefix + 'ExamCount');
+            const allOptions = Array.from(sel.options).map(o => ({
+                id: parseInt(o.dataset.id || '0', 10) || 0,
+                value: o.value,
+                text: o.textContent,
+                proctored: o.dataset.proctored || '0',
+                subject: o.dataset.subject || '',
+                title: o.value || '',
+                isDemo: o.dataset.isDemo === '1'
+            }));
+            const state = {
+                sel,
+                searchEl,
+                onlyCourseEl,
+                countEl,
+                hintId: prefix + 'ExamModeHint',
+                allOptions,
+                realOptions: allOptions.filter(o => o.id > 0),
+                courses: []
+            };
+            examPickerState[prefix] = state;
+
+            if (searchEl) {
+                searchEl.addEventListener('input', () => renderExamPickerOptions(prefix, null));
+            }
+            if (onlyCourseEl) {
+                onlyCourseEl.addEventListener('change', () => renderExamPickerOptions(prefix, null));
+            }
+        }
+
+        function renderExamPickerOptions(prefix, preferredExamId) {
+            const st = examPickerState[prefix];
+            if (!st) return;
+            const { sel, searchEl, onlyCourseEl, countEl, realOptions, courses } = st;
+            const prevOpt = sel.options[sel.selectedIndex];
+            const currentId = preferredExamId !== null
+                ? (parseInt(preferredExamId, 10) || 0)
+                : (parseInt(prevOpt?.dataset?.id || '0', 10) || 0);
+            const q = normalizeExamText(searchEl ? searchEl.value : '');
+            const onlyCourse = Boolean(onlyCourseEl && onlyCourseEl.checked && courses.length > 0);
+
+            let filtered = realOptions.filter(o => {
+                if (onlyCourse && !examMatchesAnyCourse(o, courses) && o.id !== currentId) {
+                    return false;
+                }
+                if (q) {
+                    const hay = normalizeExamText(o.text + ' ' + o.subject + ' ' + o.title);
+                    if (!hay.includes(q)) return false;
+                }
+                return true;
+            });
+
+            // Rebuild <select> cleanly so filtering works reliably on all browsers
+            sel.innerHTML = '';
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.dataset.id = '0';
+            placeholder.textContent = filtered.length === 0
+                ? '— No matching exams found —'
+                : '— Select an exam —';
+            sel.appendChild(placeholder);
+
+            filtered.forEach(o => {
+                const opt = document.createElement('option');
+                opt.value = o.value;
+                opt.textContent = o.text;
+                opt.dataset.id = String(o.id);
+                opt.dataset.proctored = o.proctored;
+                opt.dataset.subject = o.subject;
+                opt.dataset.isDemo = o.isDemo ? '1' : '0';
+                sel.appendChild(opt);
+            });
+
+            let selectedIdx = 0;
+            if (currentId > 0) {
+                for (let i = 0; i < sel.options.length; i++) {
+                    if (parseInt(sel.options[i].dataset.id || '0', 10) === currentId) {
+                        selectedIdx = i;
+                        break;
+                    }
+                }
+            }
+            sel.selectedIndex = selectedIdx;
+
+            if (countEl) {
+                countEl.textContent = `${filtered.length} of ${realOptions.length}`;
+            }
+            updateExamModeHint(sel, st.hintId);
+        }
+
+        function configureExamPicker(prefix, courses, savedExamId) {
+            initExamPicker(prefix);
+            const st = examPickerState[prefix];
+            if (!st) return;
+            const uniqueCourses = Array.from(new Set((courses || []).map(c => String(c || '').trim()).filter(Boolean)));
+            st.courses = uniqueCourses;
+            if (st.searchEl) st.searchEl.value = '';
+
+            const hasMatches = uniqueCourses.length > 0 && st.realOptions.some(o => examMatchesAnyCourse(o, uniqueCourses));
+            if (st.onlyCourseEl) {
+                st.onlyCourseEl.checked = hasMatches;
+                st.onlyCourseEl.disabled = uniqueCourses.length === 0;
+            }
+
+            let targetExamId = parseInt(savedExamId || '0', 10) || 0;
+            if (!targetExamId && hasMatches) {
+                targetExamId = pickDefaultExamId(st.realOptions, uniqueCourses);
+            }
+            renderExamPickerOptions(prefix, targetExamId);
+        }
+
+        initExamPicker('sched');
+        initExamPicker('bulk');
+
         // ── Single Schedule Modal ───────────────────────────────────────────────────
         function openScheduleModal(admId, name, date, time, slot, hall, examPortalId, attempts) {
             document.getElementById('schedAdmId').value = admId;
             document.getElementById('schedModalSub').textContent = name;
             document.getElementById('schedDate').value = date || '';
             Time12.set('sched', time || '10:00');
-            document.getElementById('schedSlot').value = slot || 'Morning';
+            document.getElementById('schedSlot').value = time ? slotFromTime24(Time12.get('sched', '10:00')) : (slot || 'Morning');
             const hallEl = document.getElementById('schedHall');
             if (hallEl) hallEl.value = hall || '';
             const attEl = document.getElementById('schedAttempts');
             if (attEl) attEl.value = attempts || 1;
-            // Pre-select exam dropdown if it exists
-            const examSel = document.getElementById('schedExam');
-            if (examSel && examPortalId) {
-                for (let i = 0; i < examSel.options.length; i++) {
-                    if (parseInt(examSel.options[i].dataset.id) === parseInt(examPortalId)) {
-                        examSel.selectedIndex = i;
-                        break;
-                    }
-                }
-            } else if (examSel) {
-                examSel.selectedIndex = 0;
-            }
-            updateExamModeHint(examSel, 'schedExamModeHint');
+            // Filter & auto-select student's saved exam (or course MAIN exam by default)
+            const row = document.querySelector(`tr[data-id="${admId}"]`);
+            const rowCourse = row ? (row.dataset.courseRaw || row.dataset.course || '') : '';
+            configureExamPicker('sched', rowCourse ? [rowCourse] : [], examPortalId || 0);
             document.getElementById('scheduleOverlay').classList.add('open');
         }
 
@@ -2064,8 +2311,26 @@ try {
                 esToast('Select students first using checkboxes.', 'error');
                 return;
             }
-            document.getElementById('bulkModalCount').textContent = ids.length + ' student(s) selected';
-            updateExamModeHint(document.getElementById('bulkExam'), 'bulkExamModeHint');
+            const rows = ids.map(id => document.querySelector(`tr[data-id="${id}"]`)).filter(Boolean);
+            const courses = Array.from(new Set(rows.map(r => (r.dataset.courseRaw || r.dataset.course || '').trim()).filter(Boolean)));
+            const examIds = Array.from(new Set(rows.map(r => parseInt(r.dataset.examId || '0', 10) || 0)));
+            const sharedExamId = (examIds.length === 1 && examIds[0] > 0) ? examIds[0] : 0;
+
+            const dates = Array.from(new Set(rows.map(r => (r.dataset.examDate || '').trim()).filter(Boolean)));
+            const times = Array.from(new Set(rows.map(r => (r.dataset.examTime || '').trim()).filter(Boolean)));
+            const halls = Array.from(new Set(rows.map(r => (r.dataset.examHall || '').trim()).filter(Boolean)));
+            const atts = Array.from(new Set(rows.map(r => parseInt(r.dataset.attempts || '1', 10) || 1)));
+
+            document.getElementById('bulkDate').value = dates.length === 1 ? dates[0] : '';
+            const bulkTime = times.length === 1 ? times[0] : '10:00';
+            Time12.set('bulk', bulkTime);
+            document.getElementById('bulkSlot').value = slotFromTime24(Time12.get('bulk', '10:00'));
+            document.getElementById('bulkHall').value = halls.length === 1 ? halls[0] : '';
+            const bulkAttEl = document.getElementById('bulkAttempts');
+            if (bulkAttEl) bulkAttEl.value = atts.length === 1 ? atts[0] : 1;
+
+            document.getElementById('bulkModalCount').textContent = ids.length + ' student(s) selected' + (courses.length === 1 ? ' · ' + courses[0] : '');
+            configureExamPicker('bulk', courses, sharedExamId);
             document.getElementById('bulkOverlay').classList.add('open');
         }
 
@@ -2104,6 +2369,7 @@ try {
             fd.append('exam_hall', hall);
             fd.append('exam_name', examName);
             fd.append('exam_portal_id', examPortalId);
+            fd.append('allowed_attempts', document.getElementById('bulkAttempts')?.value || 1);
 
             try {
                 const res = await fetch('', { method: 'POST', body: fd });
