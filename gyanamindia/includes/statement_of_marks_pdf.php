@@ -79,8 +79,43 @@ function outputStatementOfMarksPdf(array $d): ?string
         $sealPath = __DIR__ . '/../assets/templates/marksheet_seal_giit.jpg';
     }
 
+    $encodePdfText = static function (string $text): string {
+        if ($text === '') {
+            return '';
+        }
+        // Repair common UTF-8-as-Windows-1252 mojibake (in case DB already holds it)
+        $text = strtr($text, [
+            "\xC3\xA2\xE2\x82\xAC\xE2\x80\x9C" => "\xE2\x80\x93", // â€“ -> –
+            "\xC3\xA2\xE2\x82\xAC\xE2\x80\x9D" => "\xE2\x80\x94", // â€” -> —
+            "\xC3\xA2\xE2\x82\xAC\xCB\x9C"     => "\xE2\x80\x98", // â€˜ -> ‘
+            "\xC3\xA2\xE2\x82\xAC\xE2\x84\xA2" => "\xE2\x80\x99", // â€™ -> ’
+            "\xC3\xA2\xE2\x82\xAC\xC5\x93"     => "\xE2\x80\x9C", // â€œ -> “
+            "\xC3\xA2\xE2\x82\xAC\xC2\x9D"     => "\xE2\x80\x9D", // â€  -> ”
+            "\xC3\xA2\xE2\x82\xAC\xC2\xA6"     => "\xE2\x80\xA6", // â€¦ -> …
+            "\xC3\xA2\xE2\x82\xAC\xC2\xA2"     => "\xE2\x80\xA2", // â€¢ -> •
+            "\xC3\x82\xC2\xA0"                 => ' ',            // Â   -> space
+            "\xC2\xA0"                         => ' ',            // NBSP -> space
+        ]);
+        // Normalize curly dashes/quotes/ellipsis safely if iconv lacks them
+        $converted = @iconv('UTF-8', 'windows-1252//TRANSLIT//IGNORE', $text);
+        if ($converted !== false) {
+            return $converted;
+        }
+        $fallback = strtr($text, [
+            "\xE2\x80\x93" => '-',
+            "\xE2\x80\x94" => '-',
+            "\xE2\x80\x98" => "'",
+            "\xE2\x80\x99" => "'",
+            "\xE2\x80\x9C" => '"',
+            "\xE2\x80\x9D" => '"',
+            "\xE2\x80\xA6" => '...',
+            "\xE2\x80\xA2" => '-',
+        ]);
+        return preg_replace('/[^\x20-\x7E\n\t]/', '', $fallback) ?? $fallback;
+    };
+
     $pdf = new \setasign\Fpdi\Fpdi();
-    $pdf->SetTitle('Statement of Marks — ' . $studentId);
+    $pdf->SetTitle('Statement of Marks — ' . $studentId, true);
     $pdf->SetAuthor('Gyanam India Educational Services');
     $pdf->SetAutoPageBreak(false);
     $pdf->AddPage('P', 'A4');
@@ -104,7 +139,7 @@ function outputStatementOfMarksPdf(array $d): ?string
     $cell = static function (
         float $cx, float $cy, float $cw, float $ch, string $text, bool $fill,
         string $align = 'C', float $size = 10, string $style = '', bool $wrap = false
-    ) use ($pdf, $LINE) {
+    ) use ($pdf, $LINE, $encodePdfText) {
         if ($fill) {
             $pdf->SetFillColor(210, 210, 210);
         }
@@ -114,7 +149,7 @@ function outputStatementOfMarksPdf(array $d): ?string
         $pdf->SetTextColor(0, 0, 0);
         $pdf->SetFont('Times', $style, $size);
         $lineH = $LINE;
-        $text = str_replace(["\r\n", "\r"], "\n", trim($text));
+        $text = $encodePdfText(str_replace(["\r\n", "\r"], "\n", trim($text)));
         $padX = 1.5;
         $innerW = max(1.0, $cw - 2 * $padX);
         $pdfAlign = $align === 'L' ? 'L' : ($align === 'R' ? 'R' : 'C');
