@@ -224,12 +224,17 @@ class ApiClient {
       password,
       scope: options.scope || 'all',
       student_ids: options.studentIds || [],
+      hours: Number(options.hours) || 3,
     });
   }
   static closeCentreExamAccess() { return this.post('/centre-exam-access/close', {}); }
   static getAdminCentreExamAccess() { return this.get('/centre-exam-access/centres'); }
-  static openAdminCentreExamAccess(password, centres) {
-    return this.post('/centre-exam-access/open-centres', { password, centres });
+  static openAdminCentreExamAccess(password, centres, hours = 3) {
+    return this.post('/centre-exam-access/open-centres', {
+      password,
+      centres,
+      hours: Number(hours) || 3,
+    });
   }
   static closeAdminCentreExamAccess(centres) {
     return this.post('/centre-exam-access/close-centres', { centres });

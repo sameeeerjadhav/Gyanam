@@ -12,6 +12,25 @@ function formatWhen(iso) {
   });
 }
 
+function hoursLabel(hours) {
+  const h = Number(hours) || 3;
+  return h === 1 ? '1 hour' : `${h} hours`;
+}
+
+function hoursOptionsHtml(selected = 3) {
+  let html = '';
+  for (let h = 1; h <= 12; h++) {
+    html += `<option value="${h}"${h === selected ? ' selected' : ''}>${hoursLabel(h)}</option>`;
+  }
+  return html;
+}
+
+function readHours(selectEl) {
+  const val = Number(selectEl?.value || 3);
+  if (!Number.isFinite(val)) return 3;
+  return Math.max(1, Math.min(12, Math.round(val)));
+}
+
 export async function renderCentreAccess(ApiClient) {
   const el = document.getElementById('page-content');
   if (!el) return;
@@ -72,9 +91,17 @@ export async function renderCentreAccess(ApiClient) {
               <span>${esc(student.name)} <span style="color:var(--text-muted)">${esc(student.identifier || '')}</span></span>
             </label>`).join('') : '<p style="margin:0;color:var(--text-muted)">No students at this centre.</p>'}
         </div>
-        <div class="form-group">
-          <label class="form-label" for="centre-access-password">Your ATC password</label>
-          <input id="centre-access-password" class="form-input" type="password" autocomplete="current-password" style="max-width:360px">
+        <div style="display:flex;gap:1rem;flex-wrap:wrap;align-items:end;margin-bottom:1rem">
+          <div class="form-group" style="margin-bottom:0;min-width:150px">
+            <label class="form-label" for="centre-access-hours">Open for</label>
+            <select id="centre-access-hours" class="form-input">
+              ${hoursOptionsHtml(3)}
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom:0;flex:1;min-width:220px;max-width:360px">
+            <label class="form-label" for="centre-access-password">Your ATC password</label>
+            <input id="centre-access-password" class="form-input" type="password" autocomplete="current-password">
+          </div>
         </div>
         <button id="centre-access-open" class="btn btn-primary" type="button">Open exams for 3 hours</button>
       `}
@@ -90,7 +117,15 @@ export async function renderCentreAccess(ApiClient) {
     });
   });
 
-  document.getElementById('centre-access-open')?.addEventListener('click', async () => {
+  const hoursEl = document.getElementById('centre-access-hours');
+  const openBtnAtc = document.getElementById('centre-access-open');
+  hoursEl?.addEventListener('change', () => {
+    if (openBtnAtc && !openBtnAtc.disabled) {
+      openBtnAtc.textContent = `Open exams for ${hoursLabel(readHours(hoursEl))}`;
+    }
+  });
+
+  openBtnAtc?.addEventListener('click', async () => {
     const password = document.getElementById('centre-access-password')?.value || '';
     if (!password.trim()) {
       modalService.toast('Enter your ATC password', 'error');
@@ -104,15 +139,16 @@ export async function renderCentreAccess(ApiClient) {
       modalService.toast('Select at least one student', 'error');
       return;
     }
-    const btn = document.getElementById('centre-access-open');
-    if (btn) { btn.disabled = true; btn.textContent = 'Opening…'; }
+    const hours = readHours(hoursEl);
+    if (openBtnAtc) { openBtnAtc.disabled = true; openBtnAtc.textContent = 'Opening…'; }
     try {
-      await ApiClient.openCentreExamAccess(password, { scope, studentIds });
-      modalService.toast(scope === 'students' ? 'Main exams are open for the selected students' : 'Main exams are open for all students', 'success');
+      await ApiClient.openCentreExamAccess(password, { scope, studentIds, hours });
+      const whoMsg = scope === 'students' ? 'for the selected students' : 'for all students';
+      modalService.toast(`Main exams are open ${whoMsg} for ${hoursLabel(hours)}`, 'success');
       renderCentreAccess(ApiClient);
     } catch (e) {
       modalService.toast(e.message || 'Could not open exams', 'error');
-      if (btn) { btn.disabled = false; btn.textContent = 'Open exams for 3 hours'; }
+      if (openBtnAtc) { openBtnAtc.disabled = false; openBtnAtc.textContent = `Open exams for ${hoursLabel(hours)}`; }
     }
   });
 
@@ -168,6 +204,12 @@ export async function renderAdminCentreAccess(ApiClient) {
         <label class="form-label" for="admin-access-search">Search ATC</label>
         <input id="admin-access-search" class="form-input" type="search" placeholder="Name or code…" autocomplete="off">
       </div>
+      <div style="min-width:140px">
+        <label class="form-label" for="admin-access-hours">Open for</label>
+        <select id="admin-access-hours" class="form-input">
+          ${hoursOptionsHtml(3)}
+        </select>
+      </div>
       <div style="min-width:240px">
         <label class="form-label" for="admin-access-password">Your admin password</label>
         <input id="admin-access-password" class="form-input" type="password" autocomplete="current-password">
@@ -201,6 +243,7 @@ export async function renderAdminCentreAccess(ApiClient) {
 
   const searchEl = document.getElementById('admin-access-search');
   const selectAll = document.getElementById('admin-access-all');
+  const hoursEl = document.getElementById('admin-access-hours');
   const openBtn = document.getElementById('admin-access-open');
   const closeBtn = document.getElementById('admin-access-close');
 
@@ -220,7 +263,7 @@ export async function renderAdminCentreAccess(ApiClient) {
     const suffix = count ? ` (${count})` : '';
     if (openBtn) {
       openBtn.disabled = count === 0;
-      openBtn.textContent = `Open selected for 3 hours${suffix}`;
+      openBtn.textContent = `Open selected for ${hoursLabel(readHours(hoursEl))}${suffix}`;
     }
     if (closeBtn) {
       closeBtn.disabled = count === 0;
@@ -245,6 +288,7 @@ export async function renderAdminCentreAccess(ApiClient) {
     visibleChecks().forEach((box) => { box.checked = selectAll.checked; });
     refreshButtons();
   });
+  hoursEl?.addEventListener('change', refreshButtons);
   document.querySelectorAll('.admin-access-check').forEach((box) => {
     box.addEventListener('change', refreshButtons);
   });
@@ -252,6 +296,7 @@ export async function renderAdminCentreAccess(ApiClient) {
   openBtn?.addEventListener('click', async () => {
     const centres = selectedCodes();
     const password = document.getElementById('admin-access-password')?.value || '';
+    const hours = readHours(hoursEl);
     if (!centres.length) {
       modalService.toast('Select at least one ATC', 'error');
       return;
@@ -264,8 +309,8 @@ export async function renderAdminCentreAccess(ApiClient) {
     closeBtn.disabled = true;
     openBtn.textContent = 'Opening…';
     try {
-      const res = await ApiClient.openAdminCentreExamAccess(password, centres);
-      modalService.toast(res?.message || 'Main exams are open', 'success');
+      const res = await ApiClient.openAdminCentreExamAccess(password, centres, hours);
+      modalService.toast(res?.message || `Main exams are open for ${hoursLabel(hours)}`, 'success');
       renderAdminCentreAccess(ApiClient);
     } catch (e) {
       modalService.toast(e.message || 'Could not open exams', 'error');
