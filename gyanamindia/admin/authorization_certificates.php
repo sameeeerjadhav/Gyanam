@@ -369,7 +369,7 @@ function acCenterTypeLabel(?string $centerType): string {
             <a href="?exp=expired<?= $dlcFilter ? '&dlc='.$dlcFilter : '' ?><?= $recentFilter !== 'all' ? '&recent='.$recentFilter : '' ?>" class="ac-filter-btn expired <?= $expFilter==='expired' ? 'active' : '' ?>">Expired</a>
             <input type="hidden" name="exp" value="<?= htmlspecialchars($expFilter) ?>">
             <select name="dlc" id="acDlcFilter" class="ac-select">
-                <option value="0">All DLC Offices</option>
+                <option value="">All DLC Offices</option>
                 <?php foreach ($dlcList as $d): ?>
                 <option value="<?= $d['id'] ?>" <?= $dlcFilter == $d['id'] ? 'selected' : '' ?>><?= htmlspecialchars($d['name']) ?></option>
                 <?php endforeach; ?>

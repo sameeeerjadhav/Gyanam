@@ -242,7 +242,7 @@ try {
             <a href="?status=Rejected" class="dc-filter-btn rejected <?= $filterStatus === 'Rejected' ? 'active' : '' ?>">❌ Rejected</a>
             <input type="hidden" name="status" value="<?= htmlspecialchars($filterStatus) ?>">
             <select name="atc_id" id="dcAtcFilter" class="dc-select">
-                <option value="0">All ATC Centers</option>
+                <option value="">All ATC Centers</option>
                 <?php foreach ($atcList as $atc): ?>
                 <option value="<?= $atc['id'] ?>" <?= $filterAtc == $atc['id'] ? 'selected' : '' ?>><?= htmlspecialchars($atc['name']) ?></option>
                 <?php endforeach; ?>
