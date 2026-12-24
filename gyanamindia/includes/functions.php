@@ -4726,6 +4726,173 @@ function findIssuedCertificateByCertNo(PDO $pdo, string $certNo): ?array
 }
 
 /**
+ * Ensure the separate provisional_certificates table exists.
+ * Kept strictly separate from issued_certificates so provisional downloads
+ * never consume official serial numbers or affect HO certified counts.
+ */
+function ensureProvisionalCertificatesTable(PDO $pdo): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+
+    if (!isSchemaFlagSet('schema_provisional_certificates_v1')) {
+        try {
+            $pdo->exec("CREATE TABLE IF NOT EXISTS provisional_certificates (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                verify_token VARCHAR(64) NOT NULL,
+                admission_id INT NULL,
+                reg_id VARCHAR(80) NOT NULL DEFAULT '',
+                student_name VARCHAR(200) NOT NULL,
+                course VARCHAR(200) NOT NULL,
+                atc_name VARCHAR(200) NOT NULL DEFAULT '',
+                atc_code VARCHAR(50) NOT NULL DEFAULT '',
+                score INT NULL DEFAULT NULL,
+                grade VARCHAR(20) NOT NULL DEFAULT '',
+                duration VARCHAR(80) NOT NULL DEFAULT '',
+                issue_date DATE NOT NULL,
+                valid_till DATE NOT NULL,
+                brand VARCHAR(20) NOT NULL DEFAULT 'it',
+                photo_path VARCHAR(255) NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uniq_prov_verify_token (verify_token),
+                UNIQUE KEY uniq_prov_adm_brand (admission_id, brand),
+                KEY idx_prov_reg_id (reg_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+            markSchemaFlag('schema_provisional_certificates_v1');
+        } catch (Throwable $e) {
+            return;
+        }
+    }
+
+    $done = true;
+}
+
+/**
+ * Create or reuse a persistent verification record for a provisional certificate.
+ * Reuses the same token per (admission_id, brand) so previously printed PDFs keep
+ * resolving cleanly and reflect expiry after 1 month.
+ *
+ * @param array{
+ *   admission_id?:?int, reg_id?:string, student_name:string, course:string,
+ *   atc_name?:string, atc_code?:string, score?:?int, grade?:string,
+ *   duration?:string, issue_date:string, valid_till?:string, brand?:string,
+ *   photo_path?:string
+ * } $data
+ * @return array{token:string, verify_url:string, valid_till:string, id:int}
+ */
+function issueProvisionalCertificateRecord(PDO $pdo, array $data): array
+{
+    ensureProvisionalCertificatesTable($pdo);
+
+    $admissionId = isset($data['admission_id']) && (int)$data['admission_id'] > 0
+        ? (int)$data['admission_id']
+        : null;
+    $brand = certificateIssuanceBrand((string)($data['brand'] ?? 'it'));
+    $issueDate = normalizeCertificateIssueDate((string)($data['issue_date'] ?? date('Y-m-d')));
+    $issueTs = strtotime($issueDate . ' 00:00:00');
+    if ($issueTs === false) {
+        $issueTs = strtotime(date('Y-m-d') . ' 00:00:00');
+        $issueDate = date('Y-m-d', $issueTs);
+    }
+    $validTillRaw = trim((string)($data['valid_till'] ?? ''));
+    $validTillTs = $validTillRaw !== '' ? strtotime($validTillRaw . ' 00:00:00') : false;
+    if ($validTillTs === false) {
+        $validTillTs = strtotime('+1 month', $issueTs);
+    }
+    $validTill = date('Y-m-d', $validTillTs);
+
+    $scoreVal = (array_key_exists('score', $data) && $data['score'] !== null)
+        ? (int)$data['score']
+        : null;
+    $photoPath = trim((string)($data['photo_path'] ?? ''));
+    $regId = trim((string)($data['reg_id'] ?? ''));
+    $studentName = trim((string)($data['student_name'] ?? ''));
+    $course = trim((string)($data['course'] ?? ''));
+    $atcName = trim((string)($data['atc_name'] ?? ''));
+    $atcCode = trim((string)($data['atc_code'] ?? ''));
+    $grade = trim((string)($data['grade'] ?? ''));
+    $duration = trim((string)($data['duration'] ?? ''));
+
+    $existing = null;
+    if ($admissionId !== null) {
+        $st = $pdo->prepare('SELECT id, verify_token FROM provisional_certificates WHERE admission_id = ? AND brand = ? LIMIT 1');
+        $st->execute([$admissionId, $brand]);
+        $existing = $st->fetch(PDO::FETCH_ASSOC) ?: null;
+    }
+
+    if ($existing && !empty($existing['verify_token'])) {
+        $token = (string)$existing['verify_token'];
+        $id = (int)$existing['id'];
+        $upd = $pdo->prepare("UPDATE provisional_certificates
+            SET reg_id = ?, student_name = ?, course = ?, atc_name = ?, atc_code = ?,
+                score = ?, grade = ?, duration = ?, issue_date = ?, valid_till = ?,
+                photo_path = ?, updated_at = NOW()
+            WHERE id = ?");
+        $upd->execute([
+            $regId,
+            $studentName,
+            $course,
+            $atcName,
+            $atcCode,
+            $scoreVal,
+            $grade,
+            $duration,
+            $issueDate,
+            $validTill,
+            $photoPath !== '' ? $photoPath : null,
+            $id,
+        ]);
+    } else {
+        $token = bin2hex(random_bytes(16));
+        $ins = $pdo->prepare("INSERT INTO provisional_certificates
+            (verify_token, admission_id, reg_id, student_name, course, atc_name, atc_code,
+             score, grade, duration, issue_date, valid_till, brand, photo_path)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+        $ins->execute([
+            $token,
+            $admissionId,
+            $regId,
+            $studentName,
+            $course,
+            $atcName,
+            $atcCode,
+            $scoreVal,
+            $grade,
+            $duration,
+            $issueDate,
+            $validTill,
+            $brand,
+            $photoPath !== '' ? $photoPath : null,
+        ]);
+        $id = (int)$pdo->lastInsertId();
+    }
+
+    $verifyUrl = rtrim(certificatePublicBaseUrl(), '/') . '/verify_certificate.php?pt=' . urlencode($token);
+    return [
+        'token' => $token,
+        'verify_url' => $verifyUrl,
+        'valid_till' => $validTill,
+        'id' => $id,
+    ];
+}
+
+function findProvisionalCertificateByToken(PDO $pdo, string $token): ?array
+{
+    $token = trim($token);
+    if ($token === '' || !preg_match('/^[a-f0-9]{32}$/i', $token)) {
+        return null;
+    }
+    ensureProvisionalCertificatesTable($pdo);
+    $st = $pdo->prepare('SELECT * FROM provisional_certificates WHERE verify_token = ? LIMIT 1');
+    $st->execute([$token]);
+    $row = $st->fetch(PDO::FETCH_ASSOC);
+    return $row ?: null;
+}
+
+/**
  * Person name display: First Letter Of Each Word Capital, rest small.
  * Collapses whitespace; empty → ''.
  */
