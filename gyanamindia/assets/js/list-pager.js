@@ -15,6 +15,8 @@
             '.gy-list-pager-info{font-size:.8rem;color:#6b7280;font-weight:600;line-height:1.4}',
             '.gy-list-pager-info strong{color:#1f2937;font-weight:800}',
             '.gy-list-pager-controls{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;margin-left:auto}',
+            '.gy-list-pager-size{display:inline-flex;align-items:center;gap:.35rem;font-size:.76rem;color:#6b7280;font-weight:600;margin-right:.35rem}',
+            '.gy-list-pager-size select{height:34px;padding:0 .5rem;border-radius:8px;border:1.5px solid #e5e7eb;background:#fff;color:#1f2937;font-size:.76rem;font-weight:700;font-family:inherit;cursor:pointer}',
             '.gy-list-pager .pager-btn{display:inline-flex;align-items:center;justify-content:center;min-width:36px;height:36px;padding:0 .75rem;border-radius:9px;border:1.5px solid #e5e7eb;background:#fff;color:#374151;font-size:.78rem;font-weight:700;font-family:inherit;line-height:1;box-sizing:border-box;cursor:pointer}',
             '.gy-list-pager .pager-btn:hover{border-color:#a5b4fc;background:#eef2ff;color:#3730a3}',
             '.gy-list-pager .pager-btn.active{background:linear-gradient(135deg,#4361ee,#3730a3);border-color:#3730a3;color:#fff;box-shadow:0 3px 10px rgba(67,97,238,.25);cursor:default}',
@@ -34,6 +36,8 @@
     window.initListPager = function (cfg) {
         ensureCss();
         var pageSize = cfg.pageSize || 20;
+        var pageSizes = Array.isArray(cfg.pageSizes) && cfg.pageSizes.length ? cfg.pageSizes : null;
+        var alwaysShow = !!cfg.alwaysShow;
         var label = cfg.label || 'records';
         var page = 1;
         var mount = typeof cfg.mount === 'string' ? document.querySelector(cfg.mount) : cfg.mount;
@@ -77,7 +81,7 @@
 
         function renderBar(total, pages) {
             bar.innerHTML = '';
-            if (total <= pageSize) {
+            if (total === 0 || (!alwaysShow && total <= pageSize)) {
                 bar.style.display = 'none';
                 return;
             }
@@ -89,6 +93,26 @@
             info.innerHTML = 'Showing <strong>' + from + '–' + to + '</strong> of <strong>' + total.toLocaleString() + '</strong> ' + label;
             var controls = document.createElement('div');
             controls.className = 'gy-list-pager-controls';
+            if (pageSizes) {
+                var sizeWrap = document.createElement('label');
+                sizeWrap.className = 'gy-list-pager-size';
+                sizeWrap.textContent = 'Rows ';
+                var sel = document.createElement('select');
+                pageSizes.forEach(function (n) {
+                    var opt = document.createElement('option');
+                    opt.value = String(n);
+                    opt.textContent = String(n);
+                    if (n === pageSize) opt.selected = true;
+                    sel.appendChild(opt);
+                });
+                sel.addEventListener('change', function () {
+                    pageSize = Math.max(1, parseInt(sel.value, 10) || 20);
+                    page = 1;
+                    apply();
+                });
+                sizeWrap.appendChild(sel);
+                controls.appendChild(sizeWrap);
+            }
             controls.appendChild(button('‹ Prev', { disabled: page <= 1, go: page - 1 }));
 
             var windowSize = 2;

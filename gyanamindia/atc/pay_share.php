@@ -657,7 +657,7 @@ $atcDetails = $stmt->fetch(PDO::FETCH_ASSOC);
 
 <?= csrfScriptTag() ?>
 <script src="../assets/js/csrf.js"></script>
-<script src="../assets/js/list-pager.js"></script>
+<script src="../assets/js/list-pager.js?v=2"></script>
 <script>
 const courseShareAmounts = <?= json_encode($courseShareAmounts) ?>;
 const transactionFee = <?= $transactionFee ?>;
@@ -671,10 +671,21 @@ function shareRowMatches(row) {
     const q = (document.getElementById('searchInput')?.value || '').toLowerCase();
     return row.textContent.toLowerCase().includes(q);
 }
+const ratePager = initListPager({
+    rows: '.ps-rate-list .ps-rate',
+    mount: '.ps-rate-list',
+    label: 'courses',
+    pageSize: 8,
+    pageSizes: [8, 12, 24, 50],
+    alwaysShow: true
+});
 const duePager = initListPager({
     rows: '#dueTable tbody tr',
     mount: '#dueTable',
     label: 'students',
+    pageSize: 20,
+    pageSizes: [10, 20, 50, 100],
+    alwaysShow: true,
     match: shareRowMatches,
     onApply: function () {
         const master = document.getElementById('selectAll');
@@ -685,6 +696,9 @@ const paidPager = initListPager({
     rows: '#paidTable tbody tr',
     mount: '#paidTable',
     label: 'students',
+    pageSize: 20,
+    pageSizes: [10, 20, 50, 100],
+    alwaysShow: true,
     match: shareRowMatches
 });
 
