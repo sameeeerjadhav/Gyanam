@@ -58,12 +58,46 @@
 
 ---
 
-## 3. Verification Matrix — Phases Not Run Yet
+## 3. Phase 2 — Playwright E2E Results (2026-12-24)
+
+**Config:** [playwright.config.js](playwright.config.js) (installed Chrome via `channel: 'chrome'`, `trace: 'retain-on-failure'`, `screenshot: 'only-on-failure'`, `video: 'off'` — no optional `ffmpeg` binary required).  
+**Local servers:** PHP built-in servers started automatically (`127.0.0.1:8081` for `gyanamindia/`, `127.0.0.1:8082` for `gyanamexam/` via [exam_router.php](tests/e2e/exam_router.php)).  
+**Production safety:** Live checks are strictly read-only `GET` requests gated behind `RUN_LIVE_READONLY=1`.
+
+| Suite | Command | Result |
+| --- | --- | --- |
+| **Portal Public Pages (local)** | `npm.cmd run test:e2e` | **6/6 passed** (`about-us`, `contact-us`, `pricing`, `privacy-policy`, `refund-policy`, `terms-and-conditions`) |
+| **Exam Portal E2E (local, mocked API)** | `npm.cmd run test:e2e` | **5/5 passed** (`QA-004` & `QA-005` fixed and verified; single `APIClient.js?v=15` fetch confirmed in server log) |
+| **Live Read-Only Smoke & Security** | `$env:RUN_LIVE_READONLY='1'; npx.cmd playwright test tests/e2e/live-readonly.spec.js` | **4/4 passed** (10.1s) |
+
+**Live read-only verified:**
+- `portal.gyanamindia.com` login page loads cleanly on desktop & mobile (`390×844`, no horizontal overflow, no PHP/JS errors).
+- `portal.gyanamindia.com/verify_certificate.php?pt=invalidtoken` displays **`Provisional certificate not found or invalid`**, and `?t=invalidtoken` displays **`Certificate not found or invalid`**.
+- `exam.gyanamindia.com` student & `admin.html` login pages load without JS errors.
+- No secret/source exposure detected at `/.git/HEAD`, `/config/db.php`, `/gyanam-backend/.env`, or `/generate_token.php`.
+
+### New Findings from Phase 2
+
+#### QA-004 — Wrong password on login shows `"Unauthorized"` instead of server error message
+- **Severity:** Medium (UX / auth feedback)
+- **Status:** **Fixed & verified** (2026-12-24)
+- **Affected File:** `gyanamexam/src/services/APIClient.js:64-82`
+- **Resolution:** Updated `ApiClient.request()` to parse the server error JSON on HTTP `401` and, for `/auth/login` and `/student/login`, skip `removeToken()` / `gyanam:unauthorized` and throw `data.message || 'Invalid credentials.'`. Re-ran `npm.cmd run test:e2e` — all **11/11** local Playwright tests pass (`exit 0`).
+
+#### QA-005 — Dual ES module instances of `APIClient.js` loaded (`?v=8` and unversioned)
+- **Severity:** Low (subtle scope/state risk)
+- **Status:** **Fixed & verified** (2026-12-24)
+- **Resolution:** Standardized every `APIClient.js` import across `gyanamexam/` (`admin.html`, `main.js`, `PreExamGate.js`, `StudentDashboard.js`, `ExamPage.js`, `AuthenticationModule.js`, `CertificationModule.js`, `ExamEngine.js`, `ExamHistoryModule.js`, `APIClient.validation.js`) to `?v=15`, and bumped `index.html` (`main.js?v=38`) and `main.js` (`StudentDashboard.js?v=21`, `ExamPage.js?v=21`, `PreExamGate.js?v=9`). Verified in server access logs that only `GET /src/services/APIClient.js?v=15` is fetched.
+
+*(Added `playwright-report/` and `test-results/` to `.gitignore`.)*
+
+---
+
+## 4. Verification Matrix — Remaining Phases Not Run Yet
 
 | Phase | Tool | Status | Reason |
 | --- | --- | --- | --- |
-| Phase 2 | Playwright E2E | **Not run** | Requires local XAMPP/staging URL and dedicated test accounts |
-| Phase 3 | Google Lighthouse | **Not run** | Not installed; run after Phase 2 or via Chrome DevTools |
+| Phase 3 | Google Lighthouse | **Not run** | Not installed; run via Chrome DevTools or CLI next |
 | Phase 4 | OWASP ZAP (baseline) | **Not run** | Not installed; requires authorized staging/local target |
 | Phase 5 | Sentry (`sentry-laravel` / `sentry` / `@sentry/browser`) | **Not run** | Requires Sentry project creation and DSNs |
 
