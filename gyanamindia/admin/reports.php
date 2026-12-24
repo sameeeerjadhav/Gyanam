@@ -43,12 +43,12 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_dlc_details') {
                 atc.district,
                 atc.center_type,
                 atc.status,
-                COUNT(DISTINCT adm.id) AS student_count,
-                COALESCE(SUM(adm.course_fees - adm.discount_amount), 0) AS total_revenue,
-                COALESCE(SUM(adm.fees_paid), 0) AS collected,
-                COALESCE(SUM(adm.fees_pending), 0) AS pending
+                (SELECT COUNT(*) FROM admissions adm
+                  WHERE adm.atc_id = atc.id AND adm.status = 'Active') AS student_count,
+                COALESCE(SUM(CASE WHEN sp.status = 'Completed' THEN sp.total_share_amount ELSE 0 END), 0) AS collected,
+                COALESCE(SUM(CASE WHEN sp.status = 'Pending' THEN COALESCE(sp.total_amount, sp.total_share_amount, 0) ELSE 0 END), 0) AS pending
             FROM atc_centers atc
-            LEFT JOIN admissions adm ON adm.atc_id = atc.id AND adm.status = 'Active'
+            LEFT JOIN share_payments sp ON sp.atc_id = atc.id
             WHERE atc.dlc_id = ? AND atc.status = 'Active'
             GROUP BY atc.id
             ORDER BY collected DESC, atc.name ASC
@@ -65,9 +65,9 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_dlc_details') {
         ];
         foreach ($atcs as &$row) {
             $row['student_count'] = (int)$row['student_count'];
-            $row['total_revenue'] = (float)$row['total_revenue'];
             $row['collected'] = (float)$row['collected'];
             $row['pending'] = (float)$row['pending'];
+            $row['total_revenue'] = $row['collected'] + $row['pending'];
             $totals['student_count'] += $row['student_count'];
             $totals['total_revenue'] += $row['total_revenue'];
             $totals['collected'] += $row['collected'];
@@ -106,41 +106,55 @@ $stmt = $pdo->query("
 ");
 $overallStats = $stmt->fetch(PDO::FETCH_ASSOC);
 
-// Get revenue statistics
-$stmt = $pdo->query("
-    SELECT 
-        COALESCE(SUM(course_fees - discount_amount), 0) as total_revenue,
-        COALESCE(SUM(fees_paid), 0) as total_collected,
-        COALESCE(SUM(fees_pending), 0) as total_pending
-    FROM admissions
-    WHERE status = 'Active'
-");
-$revenueStats = $stmt->fetch(PDO::FETCH_ASSOC);
+// Get HO share statistics (share_payments only — not ATC student fee collections)
+$revenueStats = ['total_revenue' => 0.0, 'total_collected' => 0.0, 'total_pending' => 0.0];
+try {
+    $stmt = $pdo->query("
+        SELECT
+            COALESCE(SUM(CASE WHEN status = 'Completed' THEN total_share_amount ELSE 0 END), 0) AS total_collected,
+            COALESCE(SUM(CASE WHEN status = 'Pending' THEN COALESCE(total_amount, total_share_amount, 0) ELSE 0 END), 0) AS total_pending
+        FROM share_payments
+    ");
+    $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
+    $revenueStats['total_collected'] = (float)($row['total_collected'] ?? 0);
+    $revenueStats['total_pending']   = (float)($row['total_pending'] ?? 0);
+    $revenueStats['total_revenue']   = $revenueStats['total_collected'] + $revenueStats['total_pending'];
+} catch (Throwable $e) {}
 
-// Get DLC-wise revenue breakdown
-$dlcRevenueQuery = "
-    SELECT 
-        dlc.id,
-        dlc.name as dlc_name,
-        dlc.district,
-        COUNT(DISTINCT atc.id) as atc_count,
-        COUNT(DISTINCT adm.id) as total_students,
-        COALESCE(SUM(adm.course_fees - adm.discount_amount), 0) as total_revenue,
-        COALESCE(SUM(adm.fees_paid), 0) as collected,
-        COALESCE(SUM(adm.fees_pending), 0) as pending
-    FROM dlc_offices dlc
-    LEFT JOIN atc_centers atc ON dlc.id = atc.dlc_id AND atc.status = 'Active'
-    LEFT JOIN admissions adm ON atc.id = adm.atc_id AND adm.status = 'Active'
-";
-
-if ($dlcFilter !== 'all') {
-    $dlcRevenueQuery .= " WHERE dlc.id = " . intval($dlcFilter);
-}
-
-$dlcRevenueQuery .= " GROUP BY dlc.id ORDER BY collected DESC";
-
-$stmt = $pdo->query($dlcRevenueQuery);
-$dlcRevenue = $stmt->fetchAll(PDO::FETCH_ASSOC);
+// Get DLC-wise HO share breakdown
+$dlcRevenue = [];
+try {
+    $dlcRevenueQuery = "
+        SELECT
+            dlc.id,
+            dlc.name AS dlc_name,
+            dlc.district,
+            COUNT(DISTINCT atc.id) AS atc_count,
+            (SELECT COUNT(*) FROM admissions adm
+               JOIN atc_centers a2 ON adm.atc_id = a2.id
+              WHERE a2.dlc_id = dlc.id AND adm.status = 'Active') AS total_students,
+            COALESCE(SUM(CASE WHEN sp.status = 'Completed' THEN sp.total_share_amount ELSE 0 END), 0) AS collected,
+            COALESCE(SUM(CASE WHEN sp.status = 'Pending' THEN COALESCE(sp.total_amount, sp.total_share_amount, 0) ELSE 0 END), 0) AS pending
+        FROM dlc_offices dlc
+        LEFT JOIN atc_centers atc ON dlc.id = atc.dlc_id AND atc.status = 'Active'
+        LEFT JOIN share_payments sp ON atc.id = sp.atc_id
+    ";
+    $dlcParams = [];
+    if ($dlcFilter !== 'all') {
+        $dlcRevenueQuery .= " WHERE dlc.id = ?";
+        $dlcParams[] = intval($dlcFilter);
+    }
+    $dlcRevenueQuery .= " GROUP BY dlc.id ORDER BY collected DESC";
+    $stmt = $pdo->prepare($dlcRevenueQuery);
+    $stmt->execute($dlcParams);
+    $dlcRevenue = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+    foreach ($dlcRevenue as &$dlcRow) {
+        $dlcRow['collected'] = (float)$dlcRow['collected'];
+        $dlcRow['pending'] = (float)$dlcRow['pending'];
+        $dlcRow['total_revenue'] = $dlcRow['collected'] + $dlcRow['pending'];
+    }
+    unset($dlcRow);
+} catch (Throwable $e) {}
 
 // Get dispatch statistics
 $stmt = $pdo->query("
@@ -167,40 +181,64 @@ $stmt = $pdo->query("
 ");
 $materialBreakdown = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-// Get monthly revenue trend (last 6 months)
-$stmt = $pdo->query("
-    SELECT 
-        DATE_FORMAT(admission_date, '%Y-%m') as month,
-        COUNT(*) as admissions,
-        SUM(course_fees - discount_amount) as revenue,
-        SUM(fees_paid) as collected
-    FROM admissions
-    WHERE admission_date >= DATE_SUB(CURDATE(), INTERVAL 6 MONTH)
-    GROUP BY DATE_FORMAT(admission_date, '%Y-%m')
-    ORDER BY month ASC
-");
-$monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
+// Get monthly HO share trend (last 6 months) — share_payments only, not student fees
+$monthlyTrend = [];
+try {
+    $mapAdm = [];
+    $mapShare = [];
+    foreach ($pdo->query("
+        SELECT DATE_FORMAT(admission_date, '%Y-%m') AS month, COUNT(*) AS admissions
+        FROM admissions
+        WHERE admission_date >= DATE_SUB(CURDATE(), INTERVAL 5 MONTH)
+        GROUP BY DATE_FORMAT(admission_date, '%Y-%m')
+    ")->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $mapAdm[$r['month']] = (int)$r['admissions'];
+    }
+    foreach ($pdo->query("
+        SELECT DATE_FORMAT(created_at, '%Y-%m') AS month,
+               COALESCE(SUM(CASE WHEN status = 'Completed' THEN total_share_amount ELSE 0 END), 0) AS collected
+        FROM share_payments
+        WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 5 MONTH)
+        GROUP BY DATE_FORMAT(created_at, '%Y-%m')
+    ")->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $mapShare[$r['month']] = (float)$r['collected'];
+    }
+    for ($i = 5; $i >= 0; $i--) {
+        $sk = date('Y-m', strtotime("-{$i} months"));
+        $monthlyTrend[] = [
+            'month' => $sk,
+            'admissions' => $mapAdm[$sk] ?? 0,
+            'revenue' => $mapShare[$sk] ?? 0.0,
+            'collected' => $mapShare[$sk] ?? 0.0,
+        ];
+    }
+} catch (Throwable $e) {}
 
 // Get DLC offices for filter
 $stmt = $pdo->query("SELECT id, name FROM dlc_offices WHERE status = 'Active' ORDER BY name");
 $dlcOffices = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-// Get top performing ATCs
-$stmt = $pdo->query("
-    SELECT 
-        atc.name as atc_name,
-        dlc.name as dlc_name,
-        COUNT(adm.id) as student_count,
-        SUM(adm.fees_paid) as revenue_collected
-    FROM atc_centers atc
-    LEFT JOIN dlc_offices dlc ON atc.dlc_id = dlc.id
-    LEFT JOIN admissions adm ON atc.id = adm.atc_id AND adm.status = 'Active'
-    WHERE atc.status = 'Active'
-    GROUP BY atc.id
-    ORDER BY revenue_collected DESC
-    LIMIT 10
-");
-$topATCs = $stmt->fetchAll(PDO::FETCH_ASSOC);
+// Get top performing ATCs by HO share paid
+$topATCs = [];
+try {
+    $stmt = $pdo->query("
+        SELECT
+            atc.name AS atc_name,
+            dlc.name AS dlc_name,
+            (SELECT COUNT(*) FROM admissions adm
+              WHERE adm.atc_id = atc.id AND adm.status = 'Active') AS student_count,
+            COALESCE(SUM(CASE WHEN sp.status = 'Completed' THEN sp.total_share_amount ELSE 0 END), 0) AS revenue_collected
+        FROM atc_centers atc
+        LEFT JOIN dlc_offices dlc ON atc.dlc_id = dlc.id
+        LEFT JOIN share_payments sp ON atc.id = sp.atc_id
+        WHERE atc.status = 'Active'
+        GROUP BY atc.id
+        HAVING student_count > 0 OR revenue_collected > 0
+        ORDER BY revenue_collected DESC, student_count DESC
+        LIMIT 10
+    ");
+    $topATCs = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+} catch (Throwable $e) {}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -612,11 +650,11 @@ $topATCs = $stmt->fetchAll(PDO::FETCH_ASSOC);
                 </div>
             </div>
 
-            <!-- Revenue Statistics -->
+            <!-- HO Share Statistics -->
             <div class="section-header">
                 <h3>
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-                    Revenue Overview
+                    HO Share Overview
                 </h3>
             </div>
 
@@ -626,9 +664,9 @@ $topATCs = $stmt->fetchAll(PDO::FETCH_ASSOC);
                         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
                     </div>
                     <div class="stat-content-large">
-                        <div class="stat-label-large">Total Revenue</div>
+                        <div class="stat-label-large">Total Share</div>
                         <div class="stat-value-large">₹ <?= number_format($revenueStats['total_revenue'], 0) ?></div>
-                        <div class="stat-sub-large">Expected from all admissions</div>
+                        <div class="stat-sub-large">Received + pending share payments</div>
                     </div>
                 </div>
                 
@@ -637,7 +675,7 @@ $topATCs = $stmt->fetchAll(PDO::FETCH_ASSOC);
                         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
                     </div>
                     <div class="stat-content-large">
-                        <div class="stat-label-large">Collected</div>
+                        <div class="stat-label-large">Share Received</div>
                         <div class="stat-value-large">₹ <?= number_format($revenueStats['total_collected'], 0) ?></div>
                         <div class="stat-sub-large">
                             <?php 
@@ -645,7 +683,7 @@ $topATCs = $stmt->fetchAll(PDO::FETCH_ASSOC);
                                 ? round(($revenueStats['total_collected'] / $revenueStats['total_revenue']) * 100, 1) 
                                 : 0;
                             ?>
-                            <?= $collectionRate ?>% collection rate
+                            <?= $collectionRate ?>% received rate
                         </div>
                     </div>
                 </div>
@@ -655,18 +693,18 @@ $topATCs = $stmt->fetchAll(PDO::FETCH_ASSOC);
                         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                     </div>
                     <div class="stat-content-large">
-                        <div class="stat-label-large">Pending</div>
+                        <div class="stat-label-large">Pending Share</div>
                         <div class="stat-value-large">₹ <?= number_format($revenueStats['total_pending'], 0) ?></div>
-                        <div class="stat-sub-large">Outstanding amount</div>
+                        <div class="stat-sub-large">Awaiting completion</div>
                     </div>
                 </div>
             </div>
 
-            <!-- DLC-wise Revenue Breakdown -->
+            <!-- DLC-wise Share Breakdown -->
             <div class="section-header">
                 <h3>
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-                    Revenue by DLC Office
+                    Share Received by DLC Office
                 </h3>
                 <button class="btn-secondary" onclick="window.print()">
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
@@ -682,10 +720,10 @@ $topATCs = $stmt->fetchAll(PDO::FETCH_ASSOC);
                             <th>Location</th>
                             <th>ATC Centers</th>
                             <th>Students</th>
-                            <th>Total Revenue</th>
-                            <th>Collected</th>
+                            <th>Total Share</th>
+                            <th>Received</th>
                             <th>Pending</th>
-                            <th>Collection %</th>
+                            <th>Received %</th>
                             <th>Actions</th>
                         </tr>
                     </thead>
@@ -847,7 +885,7 @@ $topATCs = $stmt->fetchAll(PDO::FETCH_ASSOC);
                             <th>ATC Center</th>
                             <th>DLC Office</th>
                             <th>Students</th>
-                            <th>Revenue Collected</th>
+                            <th>Share Paid to HO</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -878,7 +916,7 @@ $topATCs = $stmt->fetchAll(PDO::FETCH_ASSOC);
             <div class="section-header">
                 <h3>
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-                    Monthly Revenue Trend (Last 6 Months)
+                    Monthly HO Share Trend (Last 6 Months)
                 </h3>
             </div>
 
@@ -1030,11 +1068,11 @@ function displayDLCDetails(data) {
                 <div style="font-size:1.25rem;font-weight:800;margin-top:.25rem;">${totals.student_count || 0}</div>
             </div>
             <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:.85rem 1rem;">
-                <div style="font-size:.72rem;font-weight:700;color:var(--text-3);text-transform:uppercase;">Collected</div>
+                <div style="font-size:.72rem;font-weight:700;color:var(--text-3);text-transform:uppercase;">Share Received</div>
                 <div style="font-size:1.25rem;font-weight:800;margin-top:.25rem;color:#059669;">${inr(totals.collected)}</div>
             </div>
             <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:.85rem 1rem;">
-                <div style="font-size:.72rem;font-weight:700;color:var(--text-3);text-transform:uppercase;">Pending</div>
+                <div style="font-size:.72rem;font-weight:700;color:var(--text-3);text-transform:uppercase;">Pending Share</div>
                 <div style="font-size:1.25rem;font-weight:800;margin-top:.25rem;color:#d97706;">${inr(totals.pending)}</div>
             </div>
         </div>
@@ -1047,8 +1085,8 @@ function displayDLCDetails(data) {
                         <th>Location</th>
                         <th>Type</th>
                         <th>Students</th>
-                        <th>Revenue</th>
-                        <th>Collected</th>
+                        <th>Total Share</th>
+                        <th>Received</th>
                         <th>Pending</th>
                     </tr>
                 </thead>
