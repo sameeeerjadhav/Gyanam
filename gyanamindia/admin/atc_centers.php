@@ -2801,6 +2801,9 @@ Best Regards,
                 const recent = recentSel.value || 'all';
                 if (recent === 'all') url.searchParams.delete('recent');
                 else url.searchParams.set('recent', recent);
+                const q = (input.value || '').trim();
+                if (q) url.searchParams.set('search', q);
+                else url.searchParams.delete('search');
                 url.searchParams.delete('page');
                 window.location.href = url.pathname + url.search;
             });
