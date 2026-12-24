@@ -73,23 +73,49 @@ if (!empty($_SESSION['print_cert_flash'])) {
 
 // ── Load filter options ───────────────────────────────────────────────────────
 $dlcList = $pdo->query("SELECT id, name FROM dlc_offices WHERE status='Active' ORDER BY name")->fetchAll(PDO::FETCH_ASSOC);
-$atcList = $pdo->query("SELECT id, name, dlc_id, atc_code FROM atc_centers WHERE status='Active' ORDER BY name")->fetchAll(PDO::FETCH_ASSOC);
+$atcList = $pdo->query("SELECT id, name, dlc_id, atc_code, center_type FROM atc_centers WHERE status='Active' ORDER BY name")->fetchAll(PDO::FETCH_ASSOC);
+$centerTypes = [];
+foreach ($atcList as $ac) {
+    $ctVal = trim((string)($ac['center_type'] ?? ''));
+    if ($ctVal !== '') {
+        $centerTypes[$ctVal] = $ctVal;
+    }
+}
+natcasesort($centerTypes);
+$centerTypes = array_values($centerTypes);
 $courseList = [];
+$courseTypes = [];
+$courseTypeMap = [];
 try {
     $courseList = $pdo->query("SELECT DISTINCT course FROM admissions WHERE course IS NOT NULL AND course != '' ORDER BY course")->fetchAll(PDO::FETCH_COLUMN);
 } catch (Exception $e) {}
+try {
+    $ctRows = $pdo->query("SELECT course_name, course_type FROM courses WHERE status = 'Active' AND course_type IS NOT NULL AND TRIM(course_type) != ''")->fetchAll(PDO::FETCH_ASSOC) ?: [];
+    foreach ($ctRows as $cr) {
+        $cn = trim((string)($cr['course_name'] ?? ''));
+        $ct = trim((string)($cr['course_type'] ?? ''));
+        if ($cn !== '' && $ct !== '') {
+            $courseTypeMap[$cn] = $ct;
+            $courseTypes[$ct] = $ct;
+        }
+    }
+    natcasesort($courseTypes);
+    $courseTypes = array_values($courseTypes);
+} catch (Exception $e) {}
 
 // ── Filters ───────────────────────────────────────────────────────────────────
-$filterDlc    = isset($_GET['dlc_id'])    && $_GET['dlc_id']    !== '' ? (int)$_GET['dlc_id']    : 0;
-$filterAtc    = isset($_GET['atc_id'])    && $_GET['atc_id']    !== '' ? (int)$_GET['atc_id']    : 0;
-$filterCourse = trim($_GET['course']  ?? '');
-$filterSearch = trim($_GET['search']  ?? '');
-$filterMode   = trim($_GET['filter']  ?? ''); // print_pending = passed / pending print only
+$filterDlc        = isset($_GET['dlc_id'])    && $_GET['dlc_id']    !== '' ? (int)$_GET['dlc_id']    : 0;
+$filterCenterType = trim((string)($_GET['center_type'] ?? ''));
+$filterAtc        = isset($_GET['atc_id'])    && $_GET['atc_id']    !== '' ? (int)$_GET['atc_id']    : 0;
+$filterCourseType = trim((string)($_GET['course_type'] ?? ''));
+$filterCourse     = trim($_GET['course']  ?? '');
+$filterSearch     = trim($_GET['search']  ?? '');
+$filterMode       = trim($_GET['filter']  ?? ''); // print_pending = passed / pending print only
 
 // ── Exam pass index: centre-scoped when ATC selected; otherwise skip full dump ─
 $passedIdentifiers = [];
 $integrationReady  = function_exists('examIntegrationReady') && examIntegrationReady();
-$requireScopeHint = ($filterAtc <= 0 && $filterDlc <= 0 && $filterSearch === '' && $filterCourse === '');
+$requireScopeHint = ($filterAtc <= 0 && $filterDlc <= 0 && $filterCenterType === '' && $filterSearch === '' && $filterCourse === '' && $filterCourseType === '');
 if ($integrationReady && !$requireScopeHint) {
     if ($filterAtc > 0 && function_exists('buildExamPassIndexForCentre')) {
         $atcCodeRow = '';
@@ -123,6 +149,12 @@ if ($filterAtc) {
 } elseif ($filterDlc) {
     $where[] = 'atc.dlc_id = ?'; $params[] = $filterDlc;
 }
+if ($filterCenterType !== '') {
+    $where[] = 'atc.center_type = ?'; $params[] = $filterCenterType;
+}
+if ($filterCourseType !== '') {
+    $where[] = 'c.course_type = ?'; $params[] = $filterCourseType;
+}
 if ($filterCourse !== '') {
     $where[] = 'a.course = ?'; $params[] = $filterCourse;
 }
@@ -136,6 +168,7 @@ if (!$requireScopeHint) {
         $whereSql = implode(' AND ', $where);
         $countSql = "SELECT COUNT(*) FROM admissions a
             LEFT JOIN atc_centers atc ON atc.id = a.atc_id
+            LEFT JOIN courses c ON c.course_name = a.course AND c.status = 'Active'
             WHERE $whereSql";
         $cStmt = $pdo->prepare($countSql);
         $cStmt->execute($params);
@@ -251,7 +284,9 @@ $passedCount   = count(array_filter($students, fn($s) => $s['exam_passed']));
 $printReadyCount = count(array_filter($students, fn($s) => !empty($s['print_ready'])));
 $returnQs = http_build_query(array_filter([
     'dlc_id' => $filterDlc ?: null,
+    'center_type' => $filterCenterType !== '' ? $filterCenterType : null,
     'atc_id' => $filterAtc ?: null,
+    'course_type' => $filterCourseType !== '' ? $filterCourseType : null,
     'course' => $filterCourse !== '' ? $filterCourse : null,
     'search' => $filterSearch !== '' ? $filterSearch : null,
     'filter' => $filterMode !== '' ? $filterMode : null,
@@ -275,26 +310,51 @@ $returnQs = http_build_query(array_filter([
 :root { --font:'Sora',sans-serif; --mono:'JetBrains Mono',monospace; }
 
 /* Stats */
-.cert-stats { display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:1rem;margin-bottom:1.5rem }
-.cert-stat { background:#fff;border:1.5px solid var(--border-color);border-radius:14px;padding:1rem 1.25rem;display:flex;align-items:center;gap:.85rem }
-.cstat-icon { width:44px;height:44px;border-radius:11px;display:flex;align-items:center;justify-content:center;flex-shrink:0 }
-.cstat-icon svg { width:20px;height:20px }
-.cstat-icon.blue   { background:#eff6ff;color:#3b82f6 }
+.cert-stats { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;margin-bottom:1.5rem }
+.cert-stat {
+    position:relative;overflow:hidden;
+    background:#fff;border:1.5px solid #e5e7eb;border-radius:16px;
+    padding:1.2rem 1.4rem;display:flex;align-items:center;gap:1rem;
+    box-shadow:0 2px 10px rgba(15,23,42,.03);
+    transition:transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+}
+.cert-stat:hover { transform:translateY(-2px);box-shadow:0 8px 24px rgba(15,23,42,.07) }
+.cert-stat::before { content:'';position:absolute;top:0;left:0;width:4px;height:100% }
+.cert-stat.stat-blue::before  { background:linear-gradient(180deg,#4361ee,#3730a3) }
+.cert-stat.stat-green::before { background:linear-gradient(180deg,#10b981,#059669) }
+.cert-stat.stat-amber::before { background:linear-gradient(180deg,#f59e0b,#d97706) }
+.cstat-icon { width:48px;height:48px;border-radius:13px;display:flex;align-items:center;justify-content:center;flex-shrink:0 }
+.cstat-icon svg { width:22px;height:22px }
+.cstat-icon.blue   { background:#eef2ff;color:#4361ee }
 .cstat-icon.green  { background:#ecfdf5;color:#059669 }
 .cstat-icon.amber  { background:#fffbeb;color:#d97706 }
-.cstat-val { font-size:1.5rem;font-weight:900;color:var(--text-primary,#111);line-height:1 }
-.cstat-lbl { font-size:.71rem;font-weight:700;color:var(--text-secondary,#6b7280);margin-top:.15rem }
+.cstat-body { min-width:0 }
+.cstat-lbl { font-size:.7rem;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap }
+.cstat-val { font-size:1.75rem;font-weight:800;color:#0f172a;line-height:1.1;margin-top:.22rem;font-variant-numeric:tabular-nums }
+.cstat-sub { font-size:.73rem;font-weight:600;color:#94a3b8;margin-top:.2rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis }
+@media (max-width:768px) { .cert-stats { grid-template-columns:1fr !important } }
 
-/* Filter bar */
-.cert-filters { display:flex;gap:.65rem;align-items:flex-end;flex-wrap:wrap;margin-bottom:1.25rem;background:#fff;padding:1.1rem 1.25rem;border-radius:14px;border:1.5px solid var(--border-color) }
-.cf-grp { display:flex;flex-direction:column;gap:.28rem }
-.cf-grp label { font-size:.72rem;font-weight:700;color:var(--text-secondary,#6b7280) }
-.cf-grp select,.cf-grp input { height:38px;padding:0 .75rem;border:1.5px solid var(--border-color);border-radius:8px;font-family:var(--font);font-size:.84rem;outline:none;background:#fff;transition:border-color .18s }
-.cf-grp select:focus,.cf-grp input:focus { border-color:#6366f1 }
-.btn-apply { height:38px;padding:0 1.15rem;background:#6366f1;color:#fff;border:none;border-radius:8px;font-weight:700;cursor:pointer;font-family:var(--font);white-space:nowrap;transition:background .18s }
+/* Filter bar — balanced 2-row grid */
+.cert-filters { display:flex;flex-direction:column;gap:.85rem;margin-bottom:1.25rem;background:#fff;padding:1.15rem 1.25rem;border-radius:16px;border:1.5px solid #e5e7eb;box-shadow:0 2px 10px rgba(15,23,42,.03) }
+.cf-row { display:grid;gap:.75rem;align-items:end }
+.cf-row.cf-row-top { grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.4fr) }
+.cf-row.cf-row-bot { grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1.2fr) auto }
+.cf-grp { display:flex;flex-direction:column;gap:.3rem;min-width:0 }
+.cf-grp label { font-size:.69rem;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:.045em;line-height:1 }
+.cf-grp select,.cf-grp input { width:100%;min-width:0;height:40px;padding:0 .78rem;border:1.5px solid #e2e8f0;border-radius:9px;font-family:var(--font);font-size:.84rem;color:#0f172a;outline:none;background:#fff;box-sizing:border-box;transition:border-color .18s,box-shadow .18s }
+.cf-grp select:focus,.cf-grp input:focus { border-color:#6366f1;box-shadow:0 0 0 3px rgba(99,102,241,.12) }
+.cf-actions { display:flex;gap:.5rem;align-items:center;justify-content:flex-end }
+.btn-apply { height:40px;padding:0 1.25rem;background:#6366f1;color:#fff;border:none;border-radius:9px;font-weight:700;font-size:.84rem;cursor:pointer;font-family:var(--font);white-space:nowrap;transition:background .18s }
 .btn-apply:hover { background:#4f46e5 }
-.btn-clr { height:38px;padding:0 .9rem;background:#f3f4f6;color:#4b5563;border:1.5px solid var(--border-color);border-radius:8px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;font-family:var(--font);white-space:nowrap }
-.btn-clr:hover { background:#e5e7eb }
+.btn-clr { height:40px;padding:0 1rem;background:#f8fafc;color:#475569;border:1.5px solid #e2e8f0;border-radius:9px;font-weight:700;font-size:.84rem;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;font-family:var(--font);white-space:nowrap }
+.btn-clr:hover { background:#e2e8f0;color:#0f172a }
+@media (max-width:960px) {
+    .cf-row.cf-row-top, .cf-row.cf-row-bot { grid-template-columns:1fr 1fr }
+    .cf-actions { justify-content:flex-start }
+}
+@media (max-width:600px) {
+    .cf-row.cf-row-top, .cf-row.cf-row-bot { grid-template-columns:1fr }
+}
 
 /* Info bar */
 .info-bar { display:flex;align-items:center;justify-content:space-between;margin-bottom:.85rem;flex-wrap:wrap;gap:.5rem }
@@ -382,23 +442,35 @@ $returnQs = http_build_query(array_filter([
 
         <!-- Stats -->
         <div class="cert-stats">
-            <div class="cert-stat">
+            <div class="cert-stat stat-blue">
                 <div class="cstat-icon blue">
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
                 </div>
-                <div><div class="cstat-val"><?= $totalStudents ?></div><div class="cstat-lbl">Students Listed</div></div>
+                <div class="cstat-body">
+                    <div class="cstat-lbl">Students Listed</div>
+                    <div class="cstat-val"><?= $totalStudents ?></div>
+                    <div class="cstat-sub">Matching current filters</div>
+                </div>
             </div>
-            <div class="cert-stat">
+            <div class="cert-stat stat-green">
                 <div class="cstat-icon green">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
                 </div>
-                <div><div class="cstat-val"><?= $passedCount ?></div><div class="cstat-lbl">Exam Passed</div></div>
+                <div class="cstat-body">
+                    <div class="cstat-lbl">Exam Passed</div>
+                    <div class="cstat-val"><?= $passedCount ?></div>
+                    <div class="cstat-sub">On this page</div>
+                </div>
             </div>
-            <div class="cert-stat">
+            <div class="cert-stat stat-amber">
                 <div class="cstat-icon amber">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><polyline points="9 15 11 17 15 13"/></svg>
                 </div>
-                <div><div class="cstat-val"><?= $printReadyCount ?></div><div class="cstat-lbl">Print Ready</div></div>
+                <div class="cstat-body">
+                    <div class="cstat-lbl">Print Ready</div>
+                    <div class="cstat-val"><?= $printReadyCount ?></div>
+                    <div class="cstat-sub">Ready for certificate pack</div>
+                </div>
             </div>
         </div>
 
@@ -415,60 +487,84 @@ $returnQs = http_build_query(array_filter([
         <form method="GET" class="cert-filters">
             <?php if ($filterMode === 'print_pending'): ?>
             <input type="hidden" name="filter" value="print_pending">
-            <div style="flex:1 1 100%;padding:.65rem .9rem;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:.82rem;font-weight:700">
+            <div style="padding:.65rem .9rem;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:.82rem;font-weight:700">
                 Showing certificate printing pending only
-                <a href="print_certificates.php" style="margin-left:.5rem;color:#2563eb">Clear filter</a>
+                <a href="<?= htmlspecialchars($certPageSelf) ?>" style="margin-left:.5rem;color:#2563eb">Clear filter</a>
             </div>
             <?php endif; ?>
-            <div class="cf-grp">
-                <label>DLC Office</label>
-                <select name="dlc_id" onchange="this.form.submit()" style="min-width:160px">
-                    <option value="">— All DLCs —</option>
-                    <?php foreach ($dlcList as $d): ?>
-                    <option value="<?= $d['id'] ?>" <?= $filterDlc == $d['id'] ? 'selected' : '' ?>><?= htmlspecialchars($d['name']) ?></option>
-                    <?php endforeach; ?>
-                </select>
+            <div class="cf-row cf-row-top">
+                <div class="cf-grp">
+                    <label for="pcDlc">DLC Office</label>
+                    <select name="dlc_id" id="pcDlc">
+                        <option value="">— All DLCs —</option>
+                        <?php foreach ($dlcList as $d): ?>
+                        <option value="<?= $d['id'] ?>" <?= $filterDlc == $d['id'] ? 'selected' : '' ?>><?= htmlspecialchars($d['name']) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="cf-grp">
+                    <label for="pcCenterType">Center Type</label>
+                    <select name="center_type" id="pcCenterType">
+                        <option value="">— All Center Types —</option>
+                        <?php foreach ($centerTypes as $ct): ?>
+                        <option value="<?= htmlspecialchars($ct) ?>" <?= strcasecmp($filterCenterType, $ct) === 0 ? 'selected' : '' ?>><?= htmlspecialchars($ct) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="cf-grp">
+                    <label for="pcAtc">ATC Center</label>
+                    <select name="atc_id" id="pcAtc">
+                        <option value="">— All ATCs —</option>
+                        <?php foreach ($atcList as $a): ?>
+                        <option value="<?= $a['id'] ?>"
+                            data-dlc="<?= $a['dlc_id'] ?>"
+                            data-center-type="<?= htmlspecialchars((string)($a['center_type'] ?? '')) ?>"
+                            <?= $filterAtc == $a['id'] ? 'selected' : '' ?>>
+                            <?= htmlspecialchars($a['name']) ?><?= $a['atc_code'] ? ' (' . htmlspecialchars($a['atc_code']) . ')' : '' ?>
+                        </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
             </div>
-            <div class="cf-grp">
-                <label>ATC Center</label>
-                <select name="atc_id" style="min-width:180px">
-                    <option value="">— All ATCs —</option>
-                    <?php foreach ($atcList as $a): ?>
-                    <option value="<?= $a['id'] ?>"
-                        data-dlc="<?= $a['dlc_id'] ?>"
-                        <?= $filterAtc == $a['id'] ? 'selected' : '' ?>
-                        <?= ($filterDlc && (int)$a['dlc_id'] !== $filterDlc) ? 'class="hidden-opt"' : '' ?>>
-                        <?= htmlspecialchars($a['name']) ?><?= $a['atc_code'] ? ' (' . htmlspecialchars($a['atc_code']) . ')' : '' ?>
-                    </option>
-                    <?php endforeach; ?>
-                </select>
+            <div class="cf-row cf-row-bot">
+                <div class="cf-grp">
+                    <label for="pcCourseType">Course Type</label>
+                    <select name="course_type" id="pcCourseType">
+                        <option value="">— All Course Types —</option>
+                        <?php foreach ($courseTypes as $ct): ?>
+                        <option value="<?= htmlspecialchars($ct) ?>" <?= strcasecmp($filterCourseType, $ct) === 0 ? 'selected' : '' ?>><?= htmlspecialchars($ct) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="cf-grp">
+                    <label for="pcCourse">Course</label>
+                    <select name="course" id="pcCourse">
+                        <option value="">— All Courses —</option>
+                        <?php foreach ($courseList as $c): ?>
+                        <option value="<?= htmlspecialchars($c) ?>"
+                            data-type="<?= htmlspecialchars($courseTypeMap[$c] ?? '') ?>"
+                            <?= $filterCourse === $c ? 'selected' : '' ?>><?= htmlspecialchars($c) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="cf-grp">
+                    <label for="pcSearch">Search</label>
+                    <input type="text" name="search" id="pcSearch" placeholder="Name, Reg ID, Roll No…" value="<?= htmlspecialchars($filterSearch) ?>">
+                </div>
+                <div class="cf-actions">
+                    <button type="submit" class="btn-apply">Apply</button>
+                    <?php if ($filterDlc || $filterCenterType !== '' || $filterAtc || $filterCourseType !== '' || $filterCourse || $filterSearch): ?>
+                    <a href="<?= htmlspecialchars($certPageSelf) ?>" class="btn-clr">Clear</a>
+                    <?php endif; ?>
+                </div>
             </div>
-            <?php if (!empty($courseList)): ?>
-            <div class="cf-grp">
-                <label>Course</label>
-                <select name="course" style="min-width:140px">
-                    <option value="">— All Courses —</option>
-                    <?php foreach ($courseList as $c): ?>
-                    <option value="<?= htmlspecialchars($c) ?>" <?= $filterCourse === $c ? 'selected' : '' ?>><?= htmlspecialchars($c) ?></option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-            <?php endif; ?>
-            <div class="cf-grp">
-                <label>Search</label>
-                <input type="text" name="search" placeholder="Name, Reg ID, Roll No…" value="<?= htmlspecialchars($filterSearch) ?>" style="min-width:180px">
-            </div>
-            <button type="submit" class="btn-apply">🔍 Apply</button>
-            <?php if ($filterDlc || $filterAtc || $filterCourse || $filterSearch): ?>
-            <a href="<?= htmlspecialchars($certPageSelf) ?>" class="btn-clr">✕ Clear</a>
-            <?php endif; ?>
         </form>
 
         <!-- Info bar -->
         <div class="info-bar">
             <span class="info-bar-left"><?= $totalStudents ?> student<?= $totalStudents !== 1 ? 's' : '' ?> match — <?= $printReadyCount ?> ready on this page</span>
             <?php if ($requireScopeHint): ?>
-            <span class="info-notice">Select an ATC, DLC, course, or search before loading students (avoids scanning the whole portal).</span>
+            <span class="info-notice">Select an ATC, DLC, course type, course, or search before loading students (avoids scanning the whole portal).</span>
             <?php elseif (!$integrationReady): ?>
             <span class="info-notice">⚠️ Exam portal not connected — pass status unavailable. Certificates can still be printed manually.</span>
             <?php endif; ?>
@@ -644,21 +740,77 @@ $returnQs = http_build_query(array_filter([
 
 <script src="../assets/js/dashboard.js"></script>
 <script>
-// Filter ATC dropdown by DLC
-document.querySelector('select[name="dlc_id"]')?.addEventListener('change', function() {
-    const dlcId = this.value;
-    const atcSel = document.querySelector('select[name="atc_id"]');
-    if (!atcSel) return;
-    Array.from(atcSel.options).forEach(opt => {
-        if (!opt.value) { opt.style.display = ''; return; }
-        opt.style.display = (!dlcId || opt.dataset.dlc === dlcId) ? '' : 'none';
-    });
-    atcSel.value = '';
-});
-// Apply DLC filter on load
+// Filter ATC dropdown by DLC + Center Type and Course dropdown by Course Type (no synthetic change events!)
 (function() {
-    const dlcVal = document.querySelector('select[name="dlc_id"]')?.value;
-    if (dlcVal) document.querySelector('select[name="dlc_id"]')?.dispatchEvent(new Event('change'));
+    const dlcSel = document.querySelector('select[name="dlc_id"]');
+    const centerTypeSel = document.querySelector('select[name="center_type"]');
+    const atcSel = document.querySelector('select[name="atc_id"]');
+    if (atcSel) {
+        function filterAtcOptions(resetSelection) {
+            const dlcId = dlcSel ? dlcSel.value : '';
+            const wantCenterType = centerTypeSel ? centerTypeSel.value.trim().toLowerCase() : '';
+            Array.from(atcSel.options).forEach(opt => {
+                if (!opt.value) {
+                    opt.hidden = false;
+                    opt.style.display = '';
+                    return;
+                }
+                const matchDlc = !dlcId || opt.dataset.dlc === dlcId;
+                const optCt = (opt.dataset.centerType || '').trim().toLowerCase();
+                const matchCt = !wantCenterType || optCt === wantCenterType;
+                const hide = !(matchDlc && matchCt);
+                opt.hidden = hide;
+                opt.style.display = hide ? 'none' : '';
+            });
+            if (resetSelection && atcSel.value) {
+                const selectedOpt = atcSel.options[atcSel.selectedIndex];
+                if (selectedOpt && selectedOpt.hidden) {
+                    atcSel.value = '';
+                }
+            }
+        }
+
+        dlcSel?.addEventListener('change', function() {
+            filterAtcOptions(true);
+            if (this.form) this.form.submit();
+        });
+        centerTypeSel?.addEventListener('change', function() {
+            filterAtcOptions(true);
+        });
+
+        filterAtcOptions(false);
+    }
+
+    const typeSel = document.querySelector('select[name="course_type"]');
+    const courseSel = document.querySelector('select[name="course"]');
+    if (typeSel && courseSel) {
+        function filterCoursesByType(resetIfHidden) {
+            const wantType = typeSel.value.trim().toLowerCase();
+            Array.from(courseSel.options).forEach(opt => {
+                if (!opt.value) {
+                    opt.hidden = false;
+                    opt.style.display = '';
+                    return;
+                }
+                const optType = (opt.dataset.type || '').trim().toLowerCase();
+                const hide = Boolean(wantType && optType !== wantType);
+                opt.hidden = hide;
+                opt.style.display = hide ? 'none' : '';
+            });
+            if (resetIfHidden && courseSel.value) {
+                const selectedOpt = courseSel.options[courseSel.selectedIndex];
+                if (selectedOpt && selectedOpt.hidden) {
+                    courseSel.value = '';
+                }
+            }
+        }
+
+        typeSel.addEventListener('change', function() {
+            filterCoursesByType(true);
+        });
+
+        filterCoursesByType(false);
+    }
 })();
 </script>
 </body>
