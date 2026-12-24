@@ -109,7 +109,6 @@ $sql = "
     SELECT c.id, c.course_name, c.course_type, c.duration,
            c.material_type, c.material_language,
            c.ho_share_with_material, c.ho_share_without_material, c.ho_share,
-           c.dlc_share_with_material, c.dlc_share_without_material,
            c.status AS master_status,
            acf.final_fee AS my_fee,
            acf.fee_with_material,
@@ -545,7 +544,6 @@ $typeColors = [
                             <th>Type</th>
                             <th>Duration</th>
                             <th>HO Share</th>
-                            <th>DLC Share</th>
                             <th>Your Fee — With Material (₹)</th>
                             <th>Your Fee — Without Material (₹)</th>
                             <th style="text-align:center">Status</th>
@@ -554,7 +552,7 @@ $typeColors = [
                     </thead>
                     <tbody>
                     <?php if (empty($filteredCourses)): ?>
-                        <tr><td colspan="9">
+                        <tr><td colspan="8">
                             <div class="no-courses-tip">
                                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
                                 <h4>No courses found</h4>
@@ -568,8 +566,6 @@ $typeColors = [
                             $feeWithout = floatval($c['fee_without_material'] ?? 0);
                             $hoWith     = floatval($c['ho_share_with_material'] ?? 0);
                             $hoWithout  = floatval($c['ho_share_without_material'] ?? 0);
-                            $dlcWith    = floatval($c['dlc_share_with_material'] ?? 0);
-                            $dlcWithout = floatval($c['dlc_share_without_material'] ?? 0);
                             if ($hoWith <= 0 && $hoWithout <= 0 && floatval($c['ho_share'] ?? 0) > 0) {
                                 if (($c['material_type'] ?? '') === 'With Material') $hoWith = floatval($c['ho_share']);
                                 else $hoWithout = floatval($c['ho_share']);
@@ -592,12 +588,6 @@ $typeColors = [
                                 <div class="share-stack">
                                     <span class="share-chip ho-w <?= $hoWith <= 0 ? 'is-zero' : '' ?>"><span class="tag">W</span>₹<?= number_format($hoWith, 0) ?></span>
                                     <span class="share-chip ho-wo <?= $hoWithout <= 0 ? 'is-zero' : '' ?>"><span class="tag">WO</span>₹<?= number_format($hoWithout, 0) ?></span>
-                                </div>
-                            </td>
-                            <td>
-                                <div class="share-stack">
-                                    <span class="share-chip dlc-w <?= $dlcWith <= 0 ? 'is-zero' : '' ?>"><span class="tag">W</span>₹<?= number_format($dlcWith, 0) ?></span>
-                                    <span class="share-chip dlc-wo <?= $dlcWithout <= 0 ? 'is-zero' : '' ?>"><span class="tag">WO</span>₹<?= number_format($dlcWithout, 0) ?></span>
                                 </div>
                             </td>
                             <td>
