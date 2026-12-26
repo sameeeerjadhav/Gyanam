@@ -25,29 +25,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         
         $studentIds = json_decode($jsonIds, true);
         if (!is_array($studentIds) || empty($studentIds)) { echo json_encode(['success'=>true, 'students'=>[]]); exit; }
-        
+        $studentIds = array_values(array_filter(array_map('intval', $studentIds), static fn($id) => $id > 0));
+        if (empty($studentIds)) { echo json_encode(['success'=>true, 'students'=>[]]); exit; }
+
+        ensureHoShareSnapshotColumn($pdo);
         $inClause = implode(',', array_fill(0, count($studentIds), '?'));
         $stmt = $pdo->prepare("
-            SELECT a.roll_no, a.registration_id, a.course,
-                   TRIM(CONCAT(a.first_name, ' ', COALESCE(a.middle_name, ''), ' ', a.last_name)) as student_name,
-                   COALESCE(c.ho_share, 0) as ho_share, COALESCE(c.ho_share_type, 'fixed') as ho_share_type,
-                   a.course_fees, a.discount_amount
+            SELECT a.id, a.atc_id, a.roll_no, a.registration_id, a.course, a.material_type,
+                   a.first_name, a.middle_name, a.last_name,
+                   COALESCE(a.ho_share_snapshot, 0) AS ho_share_snapshot
             FROM admissions a
-            LEFT JOIN courses c ON a.course_id = c.id
             WHERE a.id IN ($inClause)
         ");
         $stmt->execute($studentIds);
         $students = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        
+
+        $sharePackCache = [];
         $processed = [];
         foreach ($students as $s) {
-            $netFee = floatval($s['course_fees'] ?? 0) - floatval($s['discount_amount'] ?? 0);
-            $shareVal = floatval($s['ho_share']);
-            $shareAmt = ($s['ho_share_type'] === 'percent') ? round(($netFee * $shareVal) / 100, 2) : $shareVal;
+            $atcId = (int)($s['atc_id'] ?? 0);
+            if (!isset($sharePackCache[$atcId])) {
+                $sharePackCache[$atcId] = buildHoShareAmountMap($pdo, $atcId > 0 ? $atcId : null);
+            }
+            $pack = $sharePackCache[$atcId];
+            $snap = ((float)$s['ho_share_snapshot'] > 0) ? (float)$s['ho_share_snapshot'] : null;
+            $shareAmt = resolveAdmissionHoShareAmount(
+                (string)($s['course'] ?? ''),
+                $pack['map'],
+                (float)$pack['default'],
+                $snap,
+                $s['material_type'] ?? null
+            );
+            $displayName = function_exists('studentDisplayNameFrom')
+                ? studentDisplayNameFrom($s)
+                : preg_replace('/\s+/', ' ', trim(($s['first_name'] ?? '') . ' ' . ($s['middle_name'] ?? '') . ' ' . ($s['last_name'] ?? '')));
             $processed[] = [
                 'roll_no' => $s['roll_no'],
                 'registration_id' => $s['registration_id'],
-                'student_name' => $s['student_name'],
+                'student_name' => $displayName,
                 'course' => $s['course'],
                 'share_amount' => $shareAmt
             ];
@@ -115,16 +130,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     exit;
 }
 
-// Filters
-$atcFilter = $_GET['atc'] ?? 'all';
-$statusFilter = $_GET['status'] ?? 'all';
-$dateFrom = $_GET['date_from'] ?? date('Y-m-01');
-$dateTo = $_GET['date_to'] ?? date('Y-m-d');
+// Filters (validated; empty date means no bound)
+$rawAtc = trim((string)($_GET['atc'] ?? 'all'));
+$atcFilter = ($rawAtc !== 'all' && ctype_digit($rawAtc) && (int)$rawAtc > 0) ? (string)(int)$rawAtc : 'all';
 
-// Get overall statistics
+$allowedStatuses = ['all', 'Completed', 'Pending', 'Failed', 'Cancelled'];
+$rawStatus = trim((string)($_GET['status'] ?? 'all'));
+$statusFilter = in_array($rawStatus, $allowedStatuses, true) ? $rawStatus : 'all';
+
+$validDate = static function (?string $d): string {
+    $d = trim((string)$d);
+    if ($d === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) {
+        return '';
+    }
+    return $d;
+};
+$dateFrom = array_key_exists('date_from', $_GET) ? $validDate($_GET['date_from']) : date('Y-m-01');
+$dateTo   = array_key_exists('date_to', $_GET) ? $validDate($_GET['date_to']) : date('Y-m-d');
+if ($dateFrom !== '' && $dateTo !== '' && $dateFrom > $dateTo) {
+    [$dateFrom, $dateTo] = [$dateTo, $dateFrom];
+}
+
+// Get overall statistics (all time)
 $stmt = $pdo->query("
     SELECT 
-        COUNT(DISTINCT atc_id) as total_atc_paid,
+        COUNT(DISTINCT CASE WHEN status = 'Completed' THEN atc_id ELSE NULL END) as total_atc_paid,
         COUNT(*) as total_transactions,
         COALESCE(SUM(CASE WHEN status = 'Completed' THEN total_share_amount ELSE 0 END), 0) as total_received,
         COALESCE(SUM(CASE WHEN status = 'Completed' THEN transaction_fee ELSE 0 END), 0) as total_fees_collected,
@@ -133,47 +163,90 @@ $stmt = $pdo->query("
 ");
 $overallStats = $stmt->fetch(PDO::FETCH_ASSOC);
 
-// Get ATC-wise summary (paginated)
+// Build shared share_payments filter clauses for transactions & ATC summary subqueries
+$spFilterSql = '';
+$spFilterParams = [];
+if ($statusFilter !== 'all') {
+    $spFilterSql .= " AND sp.status = ?";
+    $spFilterParams[] = $statusFilter;
+}
+if ($dateFrom !== '') {
+    $spFilterSql .= " AND DATE(sp.created_at) >= ?";
+    $spFilterParams[] = $dateFrom;
+}
+if ($dateTo !== '') {
+    $spFilterSql .= " AND DATE(sp.created_at) <= ?";
+    $spFilterParams[] = $dateTo;
+}
+
+// Get ATC-wise summary (paginated; subqueries avoid admissions x share_payments Cartesian inflation)
+$atcWhere = 'WHERE 1=1';
+$atcWhereParams = [];
+if ($atcFilter !== 'all') {
+    $atcWhere .= ' AND atc.id = ?';
+    $atcWhereParams[] = (int)$atcFilter;
+}
+
+$atcCountStmt = $pdo->prepare("SELECT COUNT(*) FROM atc_centers atc $atcWhere");
+$atcCountStmt->execute($atcWhereParams);
+$atcTotal = (int)$atcCountStmt->fetchColumn();
+$atcPager = paginationMeta($atcTotal, paginationParams(25, 100, 'atc_page'));
+
 $atcSummaryQuery = "
     SELECT 
         atc.id,
         atc.name as atc_name,
         atc.district,
         dlc.name as dlc_name,
-        COUNT(DISTINCT a.id) as total_students,
-        COUNT(DISTINCT sp.id) as payment_count,
-        COALESCE(SUM(CASE WHEN sp.status = 'Completed' THEN sp.total_share_amount ELSE 0 END), 0) as total_paid,
-        COALESCE(SUM(CASE WHEN sp.status = 'Completed' THEN sp.transaction_fee ELSE 0 END), 0) as fees_paid,
-        (
-            SELECT COUNT(DISTINCT JSON_EXTRACT(student_ids, '$[*]'))
-            FROM share_payments
-            WHERE atc_id = atc.id AND status = 'Completed'
-        ) as students_paid_count
+        (SELECT COUNT(*) FROM admissions a WHERE a.atc_id = atc.id AND a.status = 'Active') as total_students,
+        (SELECT COUNT(*) FROM share_payments sp WHERE sp.atc_id = atc.id $spFilterSql) as payment_count,
+        (SELECT COALESCE(SUM(CASE WHEN sp.status = 'Completed' THEN sp.total_share_amount ELSE 0 END), 0) FROM share_payments sp WHERE sp.atc_id = atc.id $spFilterSql) as total_paid,
+        (SELECT COALESCE(SUM(CASE WHEN sp.status = 'Completed' THEN sp.transaction_fee ELSE 0 END), 0) FROM share_payments sp WHERE sp.atc_id = atc.id $spFilterSql) as fees_paid
     FROM atc_centers atc
     LEFT JOIN dlc_offices dlc ON atc.dlc_id = dlc.id
-    LEFT JOIN admissions a ON atc.id = a.atc_id AND a.status = 'Active'
-    LEFT JOIN share_payments sp ON atc.id = sp.atc_id
-    WHERE 1=1
+    $atcWhere
+    ORDER BY total_paid DESC, atc.name ASC
+    LIMIT {$atcPager['per_page']} OFFSET {$atcPager['offset']}
 ";
 
-if ($atcFilter !== 'all') {
-    $atcSummaryQuery .= " AND atc.id = " . intval($atcFilter);
-}
-
-$atcCountSql = "SELECT COUNT(*) FROM atc_centers atc WHERE 1=1";
-if ($atcFilter !== 'all') {
-    $atcCountSql .= " AND atc.id = " . intval($atcFilter);
-}
-$atcTotal = (int)$pdo->query($atcCountSql)->fetchColumn();
-$atcPager = paginationMeta($atcTotal, paginationParams(25, 100, 'atc_page'));
-
-$atcSummaryQuery .= " GROUP BY atc.id ORDER BY total_paid DESC
-                      LIMIT {$atcPager['per_page']} OFFSET {$atcPager['offset']}";
-
-$stmt = $pdo->query($atcSummaryQuery);
+$atcSummaryParams = array_merge($spFilterParams, $spFilterParams, $spFilterParams, $atcWhereParams);
+$stmt = $pdo->prepare($atcSummaryQuery);
+$stmt->execute($atcSummaryParams);
 $atcSummary = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
+// Accurate unique paid active student counts per ATC (avoids broken JSON_EXTRACT array counting)
+foreach ($atcSummary as &$atcRow) {
+    $aid = (int)$atcRow['id'];
+    $paidIds = getHoSharePaidAdmissionIds($pdo, $aid);
+    if (empty($paidIds)) {
+        $atcRow['students_paid_count'] = 0;
+        continue;
+    }
+    $ph = implode(',', array_fill(0, count($paidIds), '?'));
+    $cntSt = $pdo->prepare("SELECT COUNT(*) FROM admissions WHERE atc_id = ? AND status = 'Active' AND id IN ($ph)");
+    $cntSt->execute(array_merge([$aid], array_map('intval', array_keys($paidIds))));
+    $atcRow['students_paid_count'] = (int)$cntSt->fetchColumn();
+}
+unset($atcRow);
+
 // Get payment transactions
+$txWhere = 'WHERE 1=1' . $spFilterSql;
+$params = $spFilterParams;
+if ($atcFilter !== 'all') {
+    $txWhere .= ' AND sp.atc_id = ?';
+    $params[] = (int)$atcFilter;
+}
+
+$countTxStmt = $pdo->prepare("
+    SELECT COUNT(*)
+    FROM share_payments sp
+    JOIN atc_centers atc ON sp.atc_id = atc.id
+    LEFT JOIN dlc_offices dlc ON atc.dlc_id = dlc.id
+    $txWhere
+");
+$countTxStmt->execute($params);
+$txPager = paginationMeta((int)$countTxStmt->fetchColumn(), paginationParams(25));
+
 $transactionsQuery = "
     SELECT 
         sp.*,
@@ -183,66 +256,22 @@ $transactionsQuery = "
     FROM share_payments sp
     JOIN atc_centers atc ON sp.atc_id = atc.id
     LEFT JOIN dlc_offices dlc ON atc.dlc_id = dlc.id
-    WHERE 1=1
+    $txWhere
+    ORDER BY sp.created_at DESC
+    LIMIT {$txPager['per_page']} OFFSET {$txPager['offset']}
 ";
-
-$params = [];
-
-if ($atcFilter !== 'all') {
-    $transactionsQuery .= " AND sp.atc_id = ?";
-    $params[] = $atcFilter;
-}
-
-if ($statusFilter !== 'all') {
-    $transactionsQuery .= " AND sp.status = ?";
-    $params[] = $statusFilter;
-}
-
-if ($dateFrom) {
-    $transactionsQuery .= " AND DATE(sp.created_at) >= ?";
-    $params[] = $dateFrom;
-}
-
-if ($dateTo) {
-    $transactionsQuery .= " AND DATE(sp.created_at) <= ?";
-    $params[] = $dateTo;
-}
-
-// Count + paginate transactions
-$countTxSql = "SELECT COUNT(*) FROM share_payments sp
-               JOIN atc_centers atc ON sp.atc_id = atc.id
-               LEFT JOIN dlc_offices dlc ON atc.dlc_id = dlc.id
-               WHERE 1=1";
-$countTxParams = [];
-if ($atcFilter !== 'all') {
-    $countTxSql .= " AND sp.atc_id = ?";
-    $countTxParams[] = $atcFilter;
-}
-if ($statusFilter !== 'all') {
-    $countTxSql .= " AND sp.status = ?";
-    $countTxParams[] = $statusFilter;
-}
-if ($dateFrom) {
-    $countTxSql .= " AND DATE(sp.created_at) >= ?";
-    $countTxParams[] = $dateFrom;
-}
-if ($dateTo) {
-    $countTxSql .= " AND DATE(sp.created_at) <= ?";
-    $countTxParams[] = $dateTo;
-}
-$countTxStmt = $pdo->prepare($countTxSql);
-$countTxStmt->execute($countTxParams);
-$txPager = paginationMeta((int)$countTxStmt->fetchColumn(), paginationParams(25));
-
-$transactionsQuery .= " ORDER BY sp.created_at DESC
-                        LIMIT {$txPager['per_page']} OFFSET {$txPager['offset']}";
 
 $stmt = $pdo->prepare($transactionsQuery);
 $stmt->execute($params);
 $transactions = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-// Get ATC list for filter
-$stmt = $pdo->query("SELECT id, name FROM atc_centers WHERE status = 'Active' ORDER BY name");
+// Get ATC list for filter (active ATCs + any historical ATC with a share payment)
+$stmt = $pdo->query("
+    SELECT id, name
+    FROM atc_centers
+    WHERE status = 'Active' OR id IN (SELECT DISTINCT atc_id FROM share_payments)
+    ORDER BY name
+");
 $atcList = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 // Get monthly trend
@@ -1293,19 +1322,19 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                 </div>
             </div>
 
-            <div class="filter-panel" style="margin-bottom:1rem">
+            <div class="filter-panel" style="margin-bottom:1.5rem;padding:1.25rem 1.75rem">
                 <div style="display:flex;gap:.75rem;flex-wrap:wrap;align-items:flex-end">
                     <div style="flex:1;min-width:220px">
-                        <label style="font-size:.75rem;font-weight:600;color:var(--color-text-muted)">Link Razorpay payment id (pay_…)</label>
+                        <label for="link-rzp-pay-id" style="display:block;margin-bottom:.35rem;font-size:.75rem;font-weight:700;color:var(--color-text-secondary)">Link Razorpay payment id (pay_…)</label>
                         <input type="text" id="link-rzp-pay-id" class="form-control" placeholder="pay_xxxxxxxx from Razorpay Dashboard">
                     </div>
                     <div style="width:140px">
-                        <label style="font-size:.75rem;font-weight:600;color:var(--color-text-muted)">Local # (optional)</label>
+                        <label for="link-local-pay-id" style="display:block;margin-bottom:.35rem;font-size:.75rem;font-weight:700;color:var(--color-text-secondary)">Local # (optional)</label>
                         <input type="number" id="link-local-pay-id" class="form-control" placeholder="e.g. 8">
                     </div>
                     <button type="button" class="btn-primary" onclick="linkRazorpayPaymentId()">Mark Completed</button>
                 </div>
-                <p style="margin:.5rem 0 0;font-size:.8rem;color:var(--color-text-muted)">
+                <p style="margin:.75rem 0 0;font-size:.8rem;line-height:1.5;color:var(--color-text-muted)">
                     If money is in the bank but status is Cancelled: open Razorpay Dashboard → Payments → copy <strong>pay_…</strong> id, paste here.
                     Or use <strong>Record Cash / UPI Receipt</strong> with the PhonePe UTR for that ATC student.
                 </p>
@@ -1365,18 +1394,18 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
                         Filter Payments
                     </span>
-                    <button type="button" class="btn-ghost" onclick="window.location.href='share_payments.php'">
+                    <button type="button" class="btn-ghost" onclick="window.location.href='share_payments'">
                         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px;"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
                         Reset Filters
                     </button>
                 </div>
-                <form method="GET" class="filter-panel-body">
+                <form method="GET" action="share_payments" class="filter-panel-body">
                     <div class="filter-group">
                         <label class="filter-label">ATC Center</label>
                         <select name="atc" class="form-control">
-                            <option value="all">All ATC Centers</option>
+                            <option value="all" <?= $atcFilter === 'all' ? 'selected' : '' ?>>All ATC Centers</option>
                             <?php foreach ($atcList as $atc): ?>
-                                <option value="<?= $atc['id'] ?>" <?= $atcFilter == $atc['id'] ? 'selected' : '' ?>>
+                                <option value="<?= (int)$atc['id'] ?>" <?= $atcFilter === (string)(int)$atc['id'] ? 'selected' : '' ?>>
                                     <?= htmlspecialchars($atc['name']) ?>
                                 </option>
                             <?php endforeach; ?>
@@ -1389,15 +1418,16 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                             <option value="Completed" <?= $statusFilter === 'Completed' ? 'selected' : '' ?>>Completed</option>
                             <option value="Pending" <?= $statusFilter === 'Pending' ? 'selected' : '' ?>>Pending</option>
                             <option value="Failed" <?= $statusFilter === 'Failed' ? 'selected' : '' ?>>Failed</option>
+                            <option value="Cancelled" <?= $statusFilter === 'Cancelled' ? 'selected' : '' ?>>Cancelled</option>
                         </select>
                     </div>
                     <div class="filter-group">
                         <label class="filter-label">From Date</label>
-                        <input type="date" name="date_from" class="form-control" value="<?= $dateFrom ?>">
+                        <input type="date" name="date_from" class="form-control" value="<?= htmlspecialchars($dateFrom, ENT_QUOTES, 'UTF-8') ?>">
                     </div>
                     <div class="filter-group">
                         <label class="filter-label">To Date</label>
-                        <input type="date" name="date_to" class="form-control" value="<?= $dateTo ?>">
+                        <input type="date" name="date_to" class="form-control" value="<?= htmlspecialchars($dateTo, ENT_QUOTES, 'UTF-8') ?>">
                     </div>
                     <button type="submit" class="btn-primary">
                         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
@@ -1447,7 +1477,7 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                             </tr>
                         <?php else: ?>
                             <?php foreach ($atcSummary as $atc):
-                                $remaining = $atc['total_students'] - $atc['students_paid_count'];
+                                $remaining = max(0, (int)$atc['total_students'] - (int)$atc['students_paid_count']);
                                 $paymentRate = $atc['total_students'] > 0 ? ($atc['students_paid_count'] / $atc['total_students']) * 100 : 0;
                             ?>
                                 <tr>
@@ -1526,8 +1556,11 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                             </tr>
                         <?php else: ?>
                             <?php foreach ($transactions as $txn):
-                                $studentIds = json_decode($txn['student_ids'], true);
-                                $statusClass = strtolower($txn['status']);
+                                $studentIds = json_decode((string)($txn['student_ids'] ?? '[]'), true);
+                                if (!is_array($studentIds)) {
+                                    $studentIds = [];
+                                }
+                                $statusClass = strtolower((string)$txn['status']);
                             ?>
                                 <tr>
                                     <td><span class="cell-mono">#<?= $txn['id'] ?></span></td>
@@ -1650,6 +1683,9 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
 <script src="../assets/js/dashboard.js"></script>
 <script>
 const transactions = <?= json_encode($transactions) ?>;
+function escHtml(v) {
+    return String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
 function portalFd() {
     const fd = (typeof portalFormData === 'function') ? portalFormData() : new FormData();
     if (typeof gyanamAppendCsrf === 'function') gyanamAppendCsrf(fd);
@@ -1695,17 +1731,17 @@ function viewTransactionDetails(txnId) {
     .then(res => {
         let studentsHtml = '';
         if (!res.success) {
-            studentsHtml = `<div style="padding:1rem;color:#dc2626">${res.message || 'Failed to load'}</div>`;
+            studentsHtml = `<div style="padding:1rem;color:#dc2626">${escHtml(res.message || 'Failed to load')}</div>`;
         } else if (res.students.length === 0) {
             studentsHtml = `<div style="padding:1rem;color:var(--color-text-muted)">No students found.</div>`;
         } else {
             studentsHtml = res.students.map((s, i) => `
                 <div class="student-item" style="display:flex; justify-content:space-between; align-items:center; padding: 0.8rem 1rem; border-bottom: 1px solid var(--color-border); background: var(--color-surface-raised); border-radius: var(--radius-md); margin-bottom: 0.5rem;">
                     <div>
-                        <div style="font-weight:700; color:var(--color-text-primary); font-size:0.9rem;">${i+1}. ${s.student_name}</div>
-                        <div style="font-size:0.75rem; color:var(--color-text-muted); font-family:var(--font-mono); margin-top:0.2rem;">${s.roll_no} &bull; ${s.registration_id} &bull; ${s.course}</div>
+                        <div style="font-weight:700; color:var(--color-text-primary); font-size:0.9rem;">${i+1}. ${escHtml(s.student_name)}</div>
+                        <div style="font-size:0.75rem; color:var(--color-text-muted); font-family:var(--font-mono); margin-top:0.2rem;">${escHtml(s.roll_no)} &bull; ${escHtml(s.registration_id)} &bull; ${escHtml(s.course)}</div>
                     </div>
-                    <div style="font-weight:700; color:var(--color-emerald-dark);">₹${parseFloat(s.share_amount).toFixed(2)}</div>
+                    <div style="font-weight:700; color:var(--color-emerald-dark);">₹${parseFloat(s.share_amount || 0).toFixed(2)}</div>
                 </div>
             `).join('');
         }
