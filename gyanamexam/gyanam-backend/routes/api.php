@@ -19,8 +19,10 @@ use App\Http\Controllers\Api\CentreExamAccessController;
 // ─── Public Auth ─────────────────────────────────────────────────────────────
 Route::prefix('v1')->group(function () {
 
-    Route::post('/auth/login',   [AuthController::class, 'portalLogin']);
-    Route::post('/student/login',[AuthController::class, 'studentLogin']);
+    Route::post('/auth/login',   [AuthController::class, 'portalLogin'])
+        ->middleware('throttle:login-portal');
+    Route::post('/student/login',[AuthController::class, 'studentLogin'])
+        ->middleware('throttle:login-student');
 
     // ─── Portal Routes (admin / atc / dlc) ───────────────────────────────────
     Route::middleware(['auth:sanctum', 'portal'])->group(function () {

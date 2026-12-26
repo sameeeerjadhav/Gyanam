@@ -41,5 +41,20 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('exam-controller', function (Request $request) {
             return Limit::perMinute(5)->by('ctrl:' . ($request->user()?->id ?: $request->ip()));
         });
+        // Login throttles keyed by account+IP so shared exam-lab Wi-Fi (NAT) never blocks a classroom
+        RateLimiter::for('login-portal', function (Request $request) {
+            $user = strtolower(trim((string) $request->input('username', '')));
+            return [
+                Limit::perMinute(10)->by('lp:' . $user . '|' . $request->ip()),
+                Limit::perMinute(120)->by('lp-ip:' . $request->ip()),
+            ];
+        });
+        RateLimiter::for('login-student', function (Request $request) {
+            $id = strtolower(trim((string) $request->input('identifier', '')));
+            return [
+                Limit::perMinute(10)->by('ls:' . $id . '|' . $request->ip()),
+                Limit::perMinute(120)->by('ls-ip:' . $request->ip()),
+            ];
+        });
     }
 }

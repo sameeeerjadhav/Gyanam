@@ -59,7 +59,7 @@ class AuthController extends Controller
 
         if (!$student) {
             throw ValidationException::withMessages([
-                'identifier' => ['Student not found.'],
+                'identifier' => ['Invalid student ID or password.'],
             ]);
         }
 
@@ -76,8 +76,8 @@ class AuthController extends Controller
                 $passwordOk = false;
             }
 
-            // If bcrypt check failed, try plain-text comparison
-            if (!$passwordOk && $request->password === $student->password) {
+            // If bcrypt check failed, try timing-safe plain-text comparison
+            if (!$passwordOk && hash_equals((string) $student->password, (string) $request->password)) {
                 $passwordOk = true;
                 // Auto-rehash so next login uses bcrypt
                 $student->password = Hash::make($request->password);
@@ -87,7 +87,7 @@ class AuthController extends Controller
 
         if (!$passwordOk) {
             throw ValidationException::withMessages([
-                'password' => ['Invalid password.'],
+                'password' => ['Invalid student ID or password.'],
             ]);
         }
 
