@@ -1509,89 +1509,6 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                 </form>
             </div>
 
-            <!-- ATC Summary Section -->
-            <div class="section-head">
-                <div class="section-head-left">
-                    <span class="section-dot indigo"></span>
-                    <h2 class="section-title">ATC-wise Payment Summary</h2>
-                    <span class="section-count"><?= (int)$atcPager['total'] ?> centers</span>
-                </div>
-                <button class="btn-outline" onclick="exportToExcel()">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                    Export Excel
-                </button>
-            </div>
-
-            <div class="table-wrap">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>ATC Center</th>
-                            <th>DLC Office</th>
-                            <th>Total Students</th>
-                            <th>Payment Progress</th>
-                            <th>Remaining</th>
-                            <th>Txns</th>
-                            <th>Total Paid</th>
-                            <th>Fees</th>
-                            <th></th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <?php if (empty($atcSummary)): ?>
-                            <tr>
-                                <td colspan="9" class="table-empty">
-                                    <div class="empty-icon">
-                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c0 2 2 3 6 3s6-1 6-3v-5"/></svg>
-                                    </div>
-                                    <div class="empty-title">No records found</div>
-                                    <div class="empty-sub">No ATC payment data available.</div>
-                                </td>
-                            </tr>
-                        <?php else: ?>
-                            <?php foreach ($atcSummary as $atc):
-                                $remaining = max(0, (int)$atc['total_students'] - (int)$atc['students_paid_count']);
-                                $paymentRate = $atc['total_students'] > 0 ? ($atc['students_paid_count'] / $atc['total_students']) * 100 : 0;
-                            ?>
-                                <tr>
-                                    <td>
-                                        <div class="cell-primary"><?= htmlspecialchars($atc['atc_name']) ?></div>
-                                        <div class="cell-secondary"><?= htmlspecialchars($atc['district']) ?></div>
-                                    </td>
-                                    <td><?= htmlspecialchars($atc['dlc_name']) ?></td>
-                                    <td><strong><?= $atc['total_students'] ?></strong></td>
-                                    <td>
-                                        <div class="progress-wrap">
-                                            <span class="progress-count"><?= $atc['students_paid_count'] ?></span>
-                                            <div class="progress-track">
-                                                <div class="progress-fill" style="width: <?= min($paymentRate, 100) ?>%;"></div>
-                                            </div>
-                                            <span class="progress-text"><?= number_format($paymentRate, 0) ?>%</span>
-                                        </div>
-                                    </td>
-                                    <td>
-                                        <?php if ($remaining > 0): ?>
-                                            <span class="badge warning"><span class="badge-dot"></span><?= $remaining ?> pending</span>
-                                        <?php else: ?>
-                                            <span class="badge success"><span class="badge-dot"></span>All paid</span>
-                                        <?php endif; ?>
-                                    </td>
-                                    <td><?= $atc['payment_count'] ?></td>
-                                    <td class="cell-amount positive">₹<?= number_format($atc['total_paid'], 0) ?></td>
-                                    <td class="cell-amount neutral">₹<?= number_format($atc['fees_paid'], 0) ?></td>
-                                    <td>
-                                        <button class="btn-action" onclick="viewATCDetails(<?= $atc['id'] ?>)" title="View Details">
-                                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                                        </button>
-                                    </td>
-                                </tr>
-                            <?php endforeach; ?>
-                        <?php endif; ?>
-                    </tbody>
-                </table>
-            </div>
-            <?= renderPagination($atcPager, 'ATC centers') ?>
-
             <!-- Transactions Section -->
             <div class="section-head">
                 <div class="section-head-left">
@@ -1599,6 +1516,10 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                     <h2 class="section-title">Recent Transactions</h2>
                     <span class="section-count"><?= (int)$txPager['total'] ?> total</span>
                 </div>
+                <button class="btn-outline" onclick="exportToExcel()">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    Export Excel
+                </button>
             </div>
 
             <div class="table-wrap">
@@ -1684,6 +1605,85 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                 </table>
             </div>
             <?= renderPagination($txPager, 'transactions') ?>
+
+            <!-- ATC Summary Section -->
+            <div class="section-head">
+                <div class="section-head-left">
+                    <span class="section-dot indigo"></span>
+                    <h2 class="section-title">ATC-wise Payment Summary</h2>
+                    <span class="section-count"><?= (int)$atcPager['total'] ?> centers</span>
+                </div>
+            </div>
+
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>ATC Center</th>
+                            <th>DLC Office</th>
+                            <th>Total Students</th>
+                            <th>Payment Progress</th>
+                            <th>Remaining</th>
+                            <th>Txns</th>
+                            <th>Total Paid</th>
+                            <th>Fees</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php if (empty($atcSummary)): ?>
+                            <tr>
+                                <td colspan="9" class="table-empty">
+                                    <div class="empty-icon">
+                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c0 2 2 3 6 3s6-1 6-3v-5"/></svg>
+                                    </div>
+                                    <div class="empty-title">No records found</div>
+                                    <div class="empty-sub">No ATC payment data available.</div>
+                                </td>
+                            </tr>
+                        <?php else: ?>
+                            <?php foreach ($atcSummary as $atc):
+                                $remaining = max(0, (int)$atc['total_students'] - (int)$atc['students_paid_count']);
+                                $paymentRate = $atc['total_students'] > 0 ? ($atc['students_paid_count'] / $atc['total_students']) * 100 : 0;
+                            ?>
+                                <tr>
+                                    <td>
+                                        <div class="cell-primary"><?= htmlspecialchars($atc['atc_name']) ?></div>
+                                        <div class="cell-secondary"><?= htmlspecialchars($atc['district']) ?></div>
+                                    </td>
+                                    <td><?= htmlspecialchars($atc['dlc_name']) ?></td>
+                                    <td><strong><?= $atc['total_students'] ?></strong></td>
+                                    <td>
+                                        <div class="progress-wrap">
+                                            <span class="progress-count"><?= $atc['students_paid_count'] ?></span>
+                                            <div class="progress-track">
+                                                <div class="progress-fill" style="width: <?= min($paymentRate, 100) ?>%;"></div>
+                                            </div>
+                                            <span class="progress-text"><?= number_format($paymentRate, 0) ?>%</span>
+                                        </div>
+                                    </td>
+                                    <td>
+                                        <?php if ($remaining > 0): ?>
+                                            <span class="badge warning"><span class="badge-dot"></span><?= $remaining ?> pending</span>
+                                        <?php else: ?>
+                                            <span class="badge success"><span class="badge-dot"></span>All paid</span>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td><?= $atc['payment_count'] ?></td>
+                                    <td class="cell-amount positive">₹<?= number_format($atc['total_paid'], 0) ?></td>
+                                    <td class="cell-amount neutral">₹<?= number_format($atc['fees_paid'], 0) ?></td>
+                                    <td>
+                                        <button class="btn-action" onclick="viewATCDetails(<?= $atc['id'] ?>)" title="View Details">
+                                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                                        </button>
+                                    </td>
+                                </tr>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
+            <?= renderPagination($atcPager, 'ATC centers') ?>
 
             <!-- Monthly Trend -->
             <?php if (!empty($monthlyTrend)): ?>
