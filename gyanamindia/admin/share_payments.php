@@ -145,8 +145,8 @@ $validDate = static function (?string $d): string {
     }
     return $d;
 };
-$dateFrom = array_key_exists('date_from', $_GET) ? $validDate($_GET['date_from']) : date('Y-m-01');
-$dateTo   = array_key_exists('date_to', $_GET) ? $validDate($_GET['date_to']) : date('Y-m-d');
+$dateFrom = array_key_exists('date_from', $_GET) ? $validDate($_GET['date_from']) : '';
+$dateTo   = array_key_exists('date_to', $_GET) ? $validDate($_GET['date_to']) : '';
 if ($dateFrom !== '' && $dateTo !== '' && $dateFrom > $dateTo) {
     [$dateFrom, $dateTo] = [$dateTo, $dateFrom];
 }
@@ -260,7 +260,7 @@ $transactionsQuery = "
     JOIN atc_centers atc ON sp.atc_id = atc.id
     LEFT JOIN dlc_offices dlc ON atc.dlc_id = dlc.id
     $txWhere
-    ORDER BY sp.created_at DESC
+    ORDER BY sp.id DESC
     $txLimitSql
 ";
 
@@ -1513,7 +1513,7 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
             <div class="section-head">
                 <div class="section-head-left">
                     <span class="section-dot emerald"></span>
-                    <h2 class="section-title">Recent Transactions</h2>
+                    <h2 class="section-title">All Transactions</h2>
                     <span class="section-count"><?= (int)$txPager['total'] ?> total</span>
                 </div>
                 <button class="btn-outline" onclick="exportToExcel()">
