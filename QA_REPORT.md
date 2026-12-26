@@ -1,4 +1,4 @@
-# Gyanam QA Report — Phases 1–3 (Unit, E2E & Lighthouse)
+# Gyanam QA Report — Phases 1–4 (Unit, E2E, Lighthouse & Security)
 
 **Date:** 2026-12-24  
 **Environment:** Windows, Node.js `v26.13.1`, npm `11.20.0` (via `npm.cmd`), PHP `8.2.12` (`C:\xampp\php\php.exe`), PHPUnit `11.5.55`, Vitest `5.1.2`  
@@ -172,12 +172,105 @@
 
 ---
 
-## 5. Verification Matrix — Remaining Phases Not Run Yet
+## 5. Phase 4 — Security Checks & OWASP ZAP Baseline Readiness (2026-12-26)
+
+**Tooling status:** Docker Desktop is installed (`docker.exe`) but its daemon is **stopped**, and standalone OWASP ZAP (`zap.bat`) is not installed. Therefore, **full automated OWASP ZAP scanning has NOT been executed yet** — do not treat the checks below as a completed ZAP scan.  
+**What WAS executed:** Strictly read-only passive HTTP header, cookie, CORS, exposure checks (`curl.exe`), plus targeted auth/config source review (zero mutating requests, zero active payloads).
+
+### Verified Passing Controls
+- `http://` → `https://` `301` redirect on both `portal.gyanamindia.com` and `exam.gyanamindia.com`.
+- Portal `PHPSESSID` cookie includes **`secure; HttpOnly; SameSite=Strict`**.
+- `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Content-Security-Policy: upgrade-insecure-requests` active on both domains.
+- Sensitive paths blocked: portal `/.git/HEAD`, `/.env`, `/config/db.php`, `/uploads/` → **`403`**; exam `/.git/HEAD`, `/gyanam-backend/.env`, `/gyanam-backend/composer.json`, `/gyanamindia/index.php`, `/src/` → **`403`**; `/generate_token.php` → **`404`**.
+- Live `https://exam.gyanamindia.com/robots.txt` now returns **`200 text/plain` (26 bytes)** (confirms `QA-006` is deployed live).
+- Portal `authenticate.php` validates CSRF, uses bcrypt + auto-rehash via `portalPasswordVerify()`, and calls `session_regenerate_id(true)`.
+- Exam API endpoints return **`401 application/json`** when `Accept: application/json` is sent.
+
+### Confirmed Security Findings (`SEC-001` – `SEC-008`)
+
+#### SEC-001 — `APP_DEBUG=true` live in production + API returns `HTTP 500` stack trace without `Accept: application/json`
+- **Severity:** **HIGH**
+- **Status:** **Code fixed & verified locally** (2026-12-26; **live `.env` edit + upload required**)
+- **Evidence (baseline live):** `GET https://exam.gyanamindia.com/gyanam-backend/public/api/v1/students` (no `Accept: application/json` header) returned **`HTTP 500`** with a full Laravel debug page containing `RouteNotFoundException: Route [login] not defined`, `PHP 8.3.38`, `Laravel 12.53.0`, full stack trace, controller, middleware, and request headers.
+- **Resolution:** Updated [bootstrap/app.php](gyanamexam/gyanam-backend/bootstrap/app.php) with `$middleware->redirectGuestsTo(...)` (returns `null` on `api/*`) and `$exceptions->shouldRenderJsonWhen(...)` (always renders JSON on `api/*`). Verified via [SecurityHardeningTest.php](gyanamexam/gyanam-backend/tests/Feature/SecurityHardeningTest.php) (`401 application/json {"message":"Unauthenticated."}`).
+- **Manual live step (not in Git):** In Hostinger `exam.gyanamindia.com/public_html/gyanamexam/gyanam-backend/.env`, set `APP_ENV=production` and `APP_DEBUG=false`, then run `php artisan config:clear && php artisan config:cache` (if cached).
+
+#### SEC-002 — Wildcard CORS (`Access-Control-Allow-Origin: *`) on Exam API
+- **Severity:** Medium
+- **Status:** **Fixed & verified locally** (2026-12-26; upload pending)
+- **Affected File:** [cors.php](gyanamexam/gyanam-backend/config/cors.php)
+- **Resolution:** Restricted `allowed_origins` to `https://exam.gyanamindia.com,https://portal.gyanamindia.com,http://localhost:8082,http://127.0.0.1:8082,http://localhost:8081,http://127.0.0.1:8081` (overridable via `CORS_ALLOWED_ORIGINS`) and `allowed_methods` to standard verbs (`GET, POST, PUT, PATCH, DELETE, OPTIONS`). Verified via PHPUnit: `https://evil.example` blocked; `exam.gyanamindia.com` & `portal.gyanamindia.com` allowed (`204`).
+
+#### SEC-003 — No login rate limiting (`throttle`) + account enumeration on Exam API
+- **Severity:** Medium
+- **Status:** **Fixed & verified locally** (2026-12-26; upload pending)
+- **Affected Files:** [AppServiceProvider.php](gyanamexam/gyanam-backend/app/Providers/AppServiceProvider.php), [api.php](gyanamexam/gyanam-backend/routes/api.php), [AuthController.php](gyanamexam/gyanam-backend/app/Http/Controllers/Api/AuthController.php)
+- **Resolution:** Added NAT/lab-safe `login-portal` and `login-student` rate limiters (`10/min` per account+IP, `120/min` per IP — different students behind one exam-centre Wi-Fi IP never lock each other out) and unified student login error message to `"Invalid student ID or password."`. Verified via PHPUnit (`SecurityHardeningTest`).
+
+#### SEC-004 — Missing hardening headers (`HSTS`, `Referrer-Policy`, `Permissions-Policy`, full `CSP`)
+- **Severity:** Low–Medium
+- **Status:** **Fixed — non-breaking headers applied** (2026-12-26; upload pending; strict CSP intentionally deferred)
+- **Affected Files:** [gyanamindia/.htaccess](gyanamindia/.htaccess), [gyanamexam/.htaccess](gyanamexam/.htaccess)
+- **Resolution:** Added `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy` (`geolocation=(), microphone=(), camera=()` on portal after confirming zero camera/mic/geo JS usage; `geolocation=(), camera=(self), microphone=(self)` on exam portal so proctoring stays intact). Full CSP was intentionally deferred so inline JS, Tailwind CDN, Razorpay, and Google Fonts cannot break live.
+
+#### SEC-005 — Information disclosure (`X-Powered-By: PHP/8.3.38` & public `README.md`)
+- **Severity:** Low
+- **Status:** **Fixed** (2026-12-26; upload pending)
+- **Affected Files:** [gyanamindia/.htaccess](gyanamindia/.htaccess), [gyanamindia/.user.ini](gyanamindia/.user.ini), [gyanamexam/.htaccess](gyanamexam/.htaccess), [.htaccess](.htaccess)
+- **Resolution:** Added `Header always unset X-Powered-By`, `expose_php = Off`, and `RewriteRule (^|/)README\.md$ - [F,L,NC]`.
+
+#### SEC-006 — Missing `portal.gyanamindia.com/robots.txt` triggers `index.php` & mints PHP sessions
+- **Severity:** Low
+- **Status:** **Fixed** (2026-12-26; upload pending)
+- **Affected File:** [gyanamindia/robots.txt](gyanamindia/robots.txt)
+- **Resolution:** Added `robots.txt` allowing public Razorpay/policy pages (`Allow: /`) while disallowing authenticated/internal folders (`/admin/`, `/atc/`, `/dlc/`, `/training/`, `/config/`, `/includes/`, `/cron/`, `/webhooks/`).
+
+#### SEC-007 — Spoofable IP headers used in portal login brute-force lockout
+- **Severity:** Low
+- **Status:** **Fixed & verified locally** (2026-12-26; upload pending)
+- **Affected File:** [auth.php](gyanamindia/includes/auth.php)
+- **Resolution:** Updated `portalClientIp()` to use `REMOTE_ADDR` directly (Hostinger LiteSpeed without Cloudflare). Verified via `tests/portal/portal_unit_tests.php` (`11/11 passed, 53 assertions`).
+
+#### SEC-008 — Token storage & legacy plaintext password comparison (Informational)
+- **Severity:** Informational
+- **Status:** **Partially fixed** (2026-12-26; upload pending)
+- **Resolution:** Replaced `===` with timing-safe `hash_equals()` in `AuthController::studentLogin()`. `localStorage` Bearer-token note remains informational.
+
+### Live Verification After Hostinger Deploy (2026-12-26)
+- `portal.gyanamindia.com/`: `200`, `PHPSESSID` `secure; HttpOnly; SameSite=Strict`, `HSTS`, `Referrer-Policy`, `Permissions-Policy: geolocation=(), microphone=(), camera=()`, `X-Powered-By` removed
+- `portal.gyanamindia.com/about-us`: `200`; `portal.gyanamindia.com/robots.txt`: `200 text/plain` (no `PHPSESSID` minted); `portal.gyanamindia.com/README.md`: `403`
+- `exam.gyanamindia.com/` & `/admin.html`: `200`, `HSTS`, `Referrer-Policy`, `Permissions-Policy: geolocation=(), camera=(self), microphone=(self)`; `/robots.txt`: `200 text/plain`; `/README.md`: `403`
+- `SEC-001`: `GET /gyanam-backend/public/api/v1/students` (no `Accept` header) → **`401 Unauthorized`**, `application/json`, `{"message":"Unauthenticated."}` (stack-trace leak closed)
+- `SEC-002`: `OPTIONS /api/v1/auth/login` — `https://evil.example` gets **no** `Access-Control-Allow-Origin`; `https://exam.gyanamindia.com` & `https://portal.gyanamindia.com` allowed (`204`)
+- All sensitive paths (`/.git/HEAD`, `/config/db.php`, `/gyanam-backend/.env`, `/gyanamindia/index.php`) remain **`403`**
+- *Minor residual:* `gyanam-backend/public/` responses still emit `X-Powered-By: PHP/8.3.38` (Low/Info — not in `gyanam-backend/public/.htaccess`; portal no longer emits it).
+
+### Verification After Security Fixes (2026-12-26)
+- `php -l` on all 8 edited PHP files: **0 syntax errors**
+- `npm.cmd run test:backend` (PHPUnit): **9/9 passed, 43 assertions** (includes `SecurityHardeningTest`)
+- `npm.cmd run test:portal`: **11/11 passed, 53 assertions** (includes `SEC-007` test)
+- `npm.cmd run test:e2e`: **11/11 passed, 4 live skipped**
+- `npm.cmd run test:unit` (Vitest): **5/5 files, 18/18 passed** (unchanged JS utils)
+
+### Run Full OWASP ZAP Baseline (Once Docker Desktop Is Started)
+Run against a **local** staging server (never run active scans on live production):
+```powershell
+# Start local exam server in terminal 1:
+C:\xampp\php\php.exe -S 0.0.0.0:8082 -t d:\Projects\Gyanam\gyanamexam d:\Projects\Gyanam\tests\e2e\exam_router.php
+
+# Run ZAP passive baseline scan in terminal 2 (after opening Docker Desktop):
+docker run --rm -v "${PWD}\zap-reports:/zap/wrk:rw" -t ghcr.io/zaproxy/zaproxy:stable `
+  zap-baseline.py -t http://host.docker.internal:8082 -r zap-exam-baseline.html -J zap-exam-baseline.json
+```
+
+---
+
+## 6. Verification Matrix — Remaining Phases Not Run Yet
 
 | Phase | Tool | Status | Reason |
 | --- | --- | --- | --- |
-| Phase 3 | Google Lighthouse | **Complete** | 8/8 JSON reports saved in `lighthouse-reports/` (scores & findings above) |
-| Phase 4 | OWASP ZAP (baseline) | **Not run** | Not installed; requires authorized staging/local target |
+| Phase 3 | Google Lighthouse | **Complete** | 8/8 JSON reports saved in `lighthouse-reports/` (scores & quick wins verified) |
+| Phase 4 | OWASP ZAP (baseline) | **Partial** | Passive live HTTP/header/CORS/exposure + source review **complete** (`SEC-001`–`SEC-008`); Docker ZAP container scan pending Docker Desktop start |
 | Phase 5 | Sentry (`sentry-laravel` / `sentry` / `@sentry/browser`) | **Not run** | Requires Sentry project creation and DSNs |
 
-*(No result above was simulated or inferred — every pass/fail and score reflects actual executed output.)*
+*(No result above was simulated or inferred — every pass/fail, status code, and finding reflects actual executed output.)*
