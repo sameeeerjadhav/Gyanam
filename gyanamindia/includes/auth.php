@@ -50,22 +50,11 @@ function portalPasswordNeedsRehash(string $stored): bool
 
 function portalClientIp(): string
 {
-    $candidates = [
-        (string)($_SERVER['HTTP_CF_CONNECTING_IP'] ?? ''),
-        (string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''),
-        (string)($_SERVER['REMOTE_ADDR'] ?? ''),
-    ];
-    foreach ($candidates as $raw) {
-        $raw = trim($raw);
-        if ($raw === '') {
-            continue;
-        }
-        // X-Forwarded-For may be a list — take the first public-looking hop.
-        $parts = array_map('trim', explode(',', $raw));
-        $ip = $parts[0] ?? '';
-        if (filter_var($ip, FILTER_VALIDATE_IP)) {
-            return $ip;
-        }
+    // Use REMOTE_ADDR directly (Hostinger LiteSpeed without Cloudflare) so spoofed
+    // X-Forwarded-For / CF-Connecting-IP headers cannot bypass login lockout.
+    $remote = trim((string)($_SERVER['REMOTE_ADDR'] ?? ''));
+    if ($remote !== '' && filter_var($remote, FILTER_VALIDATE_IP)) {
+        return $remote;
     }
     return '0.0.0.0';
 }

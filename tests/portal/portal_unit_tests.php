@@ -10,6 +10,7 @@ $portalRoot = dirname(__DIR__, 2) . '/gyanamindia';
 if (!defined('PROVISIONAL_CERT_LIB_ONLY')) {
     define('PROVISIONAL_CERT_LIB_ONLY', true);
 }
+require_once $portalRoot . '/includes/auth.php';
 require_once $portalRoot . '/includes/functions.php';
 require_once $portalRoot . '/includes/statement_of_marks_pdf.php';
 require_once $portalRoot . '/atc/provisional_certificate.php';
@@ -179,6 +180,27 @@ $tests = [
         $src = (string) file_get_contents(dirname(__DIR__, 2) . '/gyanamindia/admin/print_certificates.php');
         check(!str_contains($src, "dispatchEvent(new Event('change'))"), 'Must not dispatch synthetic change event');
         check(!str_contains($src, 'onchange="this.form.submit()"'), 'Must not keep inline onchange submit');
+    },
+    'portalClientIp ignores spoofed proxy headers (SEC-007)' => static function (): void {
+        $prev = [
+            'HTTP_CF_CONNECTING_IP' => $_SERVER['HTTP_CF_CONNECTING_IP'] ?? null,
+            'HTTP_X_FORWARDED_FOR' => $_SERVER['HTTP_X_FORWARDED_FOR'] ?? null,
+            'REMOTE_ADDR' => $_SERVER['REMOTE_ADDR'] ?? null,
+        ];
+        try {
+            $_SERVER['HTTP_CF_CONNECTING_IP'] = '198.51.100.9';
+            $_SERVER['HTTP_X_FORWARDED_FOR'] = '198.51.100.8';
+            $_SERVER['REMOTE_ADDR'] = '203.0.113.42';
+            same('203.0.113.42', portalClientIp());
+        } finally {
+            foreach ($prev as $k => $v) {
+                if ($v === null) {
+                    unset($_SERVER[$k]);
+                } else {
+                    $_SERVER[$k] = $v;
+                }
+            }
+        }
     },
 ];
 

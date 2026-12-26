@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /admin/
+Disallow: /atc/
+Disallow: /dlc/
+Disallow: /training/
+Disallow: /config/
+Disallow: /includes/
+Disallow: /cron/
+Disallow: /webhooks/

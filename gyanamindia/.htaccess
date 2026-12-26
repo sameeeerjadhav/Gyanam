@@ -43,6 +43,7 @@ AddDefaultCharset UTF-8
 # Protect cron directory from web access
 <IfModule mod_rewrite.c>
     RewriteRule ^cron/ - [F,L]
+    RewriteRule (^|/)README\.md$ - [F,L,NC]
 </IfModule>
 
 # Extensionless pages: /about-us serves about-us.php.
@@ -102,6 +103,10 @@ AddDefaultCharset UTF-8
     Header set X-Content-Type-Options "nosniff"
     Header set X-Frame-Options "SAMEORIGIN"
     Header set X-XSS-Protection "1; mode=block"
+    Header set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    Header set Referrer-Policy "strict-origin-when-cross-origin"
+    Header set Permissions-Policy "geolocation=(), microphone=(), camera=()"
+    Header always unset X-Powered-By
 </IfModule>
 
 # Custom error pages (optional)
