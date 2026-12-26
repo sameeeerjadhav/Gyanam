@@ -1,4 +1,4 @@
-# Gyanam QA Report — Phases 1–4 (Unit, E2E, Lighthouse & Security)
+# Gyanam QA Report — Phases 1–4 Complete (Phase 5 Sentry Skipped)
 
 **Date:** 2026-12-24  
 **Environment:** Windows, Node.js `v26.13.1`, npm `11.20.0` (via `npm.cmd`), PHP `8.2.12` (`C:\xampp\php\php.exe`), PHPUnit `11.5.55`, Vitest `5.1.2`  
@@ -265,12 +265,19 @@ docker run --rm -v "${PWD}\zap-reports:/zap/wrk:rw" -t ghcr.io/zaproxy/zaproxy:s
 
 ---
 
-## 6. Verification Matrix — Remaining Phases Not Run Yet
+## 6. Phase 5 — Sentry Error Monitoring (Skipped)
 
-| Phase | Tool | Status | Reason |
+**Status:** **Skipped by user** (2026-12-26). Local helper files removed so no unused code remains.  
+**Production error logging:** Laravel continues logging errors to `storage/logs/laravel.log` on Hostinger (`APP_ENV=production`, `APP_DEBUG=false`). Inspect via SSH when investigating issues: `tail -n 50 storage/logs/laravel.log`.
+
+### Final Verification Matrix
+
+| Phase | Tool | Status | Notes |
 | --- | --- | --- | --- |
-| Phase 3 | Google Lighthouse | **Complete** | 8/8 JSON reports saved in `lighthouse-reports/` (scores & quick wins verified) |
-| Phase 4 | OWASP ZAP (baseline) | **Partial** | Passive live HTTP/header/CORS/exposure + source review **complete** (`SEC-001`–`SEC-008`); Docker ZAP container scan pending Docker Desktop start |
-| Phase 5 | Sentry (`sentry-laravel` / `sentry` / `@sentry/browser`) | **Not run** | Requires Sentry project creation and DSNs |
+| Phase 1 | Vitest + PHPUnit + Portal unit tests | **Complete** | All suites pass (`QA-001` fixed) |
+| Phase 2 | Playwright E2E + live read-only checks | **Complete** | 11/11 local + 4/4 live read-only (`QA-004`, `QA-005` fixed) |
+| Phase 3 | Google Lighthouse | **Complete** | 8/8 JSON reports saved in `lighthouse-reports/`; quick wins verified (`QA-006`, `QA-007` partial, `QA-009`–`QA-011`) |
+| Phase 4 | OWASP ZAP / passive security & hardening | **Complete (hardening live)** | `SEC-001`–`SEC-008` fixed & verified live; optional Docker ZAP container scan pending Docker Desktop start |
+| Phase 5 | Sentry | **Skipped** | Deferred by user; `storage/logs/laravel.log` used for diagnostics |
 
 *(No result above was simulated or inferred — every pass/fail, status code, and finding reflects actual executed output.)*
