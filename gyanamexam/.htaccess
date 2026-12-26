@@ -17,6 +17,10 @@
     # This allows you to use a cleaner URL: https://yourdomain.com/gyanam/api/v1/
     RewriteRule ^api/v1/(.*)$ gyanam-backend/public/api/v1/$1 [L,QSA]
 
+    # Block dotfiles (except .well-known) and internal README.md
+    RewriteRule (^|/)\.(?!well-known) - [F]
+    RewriteRule (^|/)README\.md$ - [F,L,NC]
+
     # 3. Handle SPA routes for both Admin and Student
     # Always serve .php files directly (never route through SPA)
     RewriteRule \.php$ - [L]
@@ -39,6 +43,11 @@
     Header set X-Content-Type-Options "nosniff"
     Header set X-XSS-Protection "1; mode=block"
     Header set X-Frame-Options "SAMEORIGIN"
+    Header set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    Header set Referrer-Policy "strict-origin-when-cross-origin"
+    # Keep camera/microphone allowed on same origin for exam proctoring
+    Header set Permissions-Policy "geolocation=(), camera=(self), microphone=(self)"
+    Header always unset X-Powered-By
     # Portal HTML/JS/CSS must update as soon as a deploy lands.
     <FilesMatch "\.(html|js|css)$">
         Header set Cache-Control "no-cache, must-revalidate"

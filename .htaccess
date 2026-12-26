@@ -8,8 +8,9 @@ RedirectMatch 403 ^/gyanamindia(/|$)
 
 <IfModule mod_rewrite.c>
 RewriteEngine On
-# Block dotfiles (except .well-known)
+# Block dotfiles (except .well-known) and internal README.md
 RewriteRule (^|/)\.(?!well-known) - [F]
+RewriteRule (^|/)README\.md$ - [F,L,NC]
 # Laravel API: only public/ is reachable
 RewriteRule ^gyanam-backend/public(/|$) - [L]
 RewriteRule ^gyanam-backend(/|$) - [F]
