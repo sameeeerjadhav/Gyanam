@@ -187,10 +187,12 @@ if ($atcFilter !== 'all') {
     $atcWhereParams[] = (int)$atcFilter;
 }
 
+$isExportCsv = (($_GET['export'] ?? '') === 'csv');
 $atcCountStmt = $pdo->prepare("SELECT COUNT(*) FROM atc_centers atc $atcWhere");
 $atcCountStmt->execute($atcWhereParams);
 $atcTotal = (int)$atcCountStmt->fetchColumn();
 $atcPager = paginationMeta($atcTotal, paginationParams(25, 100, 'atc_page'));
+$atcLimitSql = $isExportCsv ? '' : "LIMIT {$atcPager['per_page']} OFFSET {$atcPager['offset']}";
 
 $atcSummaryQuery = "
     SELECT 
@@ -206,7 +208,7 @@ $atcSummaryQuery = "
     LEFT JOIN dlc_offices dlc ON atc.dlc_id = dlc.id
     $atcWhere
     ORDER BY total_paid DESC, atc.name ASC
-    LIMIT {$atcPager['per_page']} OFFSET {$atcPager['offset']}
+    $atcLimitSql
 ";
 
 $atcSummaryParams = array_merge($spFilterParams, $spFilterParams, $spFilterParams, $atcWhereParams);
@@ -246,6 +248,7 @@ $countTxStmt = $pdo->prepare("
 ");
 $countTxStmt->execute($params);
 $txPager = paginationMeta((int)$countTxStmt->fetchColumn(), paginationParams(25));
+$txLimitSql = $isExportCsv ? '' : "LIMIT {$txPager['per_page']} OFFSET {$txPager['offset']}";
 
 $transactionsQuery = "
     SELECT 
@@ -258,12 +261,82 @@ $transactionsQuery = "
     LEFT JOIN dlc_offices dlc ON atc.dlc_id = dlc.id
     $txWhere
     ORDER BY sp.created_at DESC
-    LIMIT {$txPager['per_page']} OFFSET {$txPager['offset']}
+    $txLimitSql
 ";
 
 $stmt = $pdo->prepare($transactionsQuery);
 $stmt->execute($params);
 $transactions = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+if ($isExportCsv) {
+    $csvSafe = static function ($v): string {
+        $s = (string)($v ?? '');
+        if ($s !== '' && preg_match('/^[=+\-@\t\r]/', $s)) {
+            return "'" . $s;
+        }
+        return $s;
+    };
+    $filename = 'gyanam_share_payments_' . date('Y-m-d') . '.csv';
+    header('Content-Type: text/csv; charset=UTF-8');
+    header('Content-Disposition: attachment; filename="' . $filename . '"');
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+    $out = fopen('php://output', 'w');
+    // UTF-8 BOM for Microsoft Excel compatibility
+    fwrite($out, "\xEF\xBB\xBF");
+    fputcsv($out, ['ATC-wise Payment Summary']);
+    fputcsv($out, [
+        'Filters',
+        'ATC: ' . ($atcFilter === 'all' ? 'All' : '#' . $atcFilter),
+        'Status: ' . $statusFilter,
+        'From: ' . ($dateFrom !== '' ? $dateFrom : 'All'),
+        'To: ' . ($dateTo !== '' ? $dateTo : 'All'),
+    ]);
+    fputcsv($out, ['ATC Center', 'District', 'DLC Office', 'Active Students', 'Paid Students', 'Remaining', 'Progress %', 'Transactions', 'Share Paid (INR)', 'Fees Paid (INR)']);
+    foreach ($atcSummary as $row) {
+        $totStu = (int)$row['total_students'];
+        $paidStu = (int)$row['students_paid_count'];
+        $rem = max(0, $totStu - $paidStu);
+        $pct = $totStu > 0 ? round(($paidStu / $totStu) * 100) : 0;
+        fputcsv($out, [
+            $csvSafe($row['atc_name']),
+            $csvSafe($row['district']),
+            $csvSafe($row['dlc_name']),
+            $totStu,
+            $paidStu,
+            $rem,
+            $pct . '%',
+            (int)$row['payment_count'],
+            number_format((float)$row['total_paid'], 2, '.', ''),
+            number_format((float)$row['fees_paid'], 2, '.', ''),
+        ]);
+    }
+    fputcsv($out, []);
+    fputcsv($out, ['Transactions']);
+    fputcsv($out, ['Payment ID', 'Date & Time', 'ATC Center', 'DLC Office', 'Students', 'Share Amount (INR)', 'Txn Fee (INR)', 'Total Amount (INR)', 'Status', 'Razorpay Payment ID', 'Failure Reason']);
+    foreach ($transactions as $txn) {
+        $ids = json_decode((string)($txn['student_ids'] ?? '[]'), true);
+        $stuCnt = is_array($ids) ? count($ids) : 0;
+        $when = (string)($txn['created_at'] ?? '');
+        if (!empty($txn['paid_at']) && !preg_match('/\s00:00:00$/', (string)$txn['paid_at'])) {
+            $when = (string)$txn['paid_at'];
+        }
+        fputcsv($out, [
+            '#' . (int)$txn['id'],
+            $when !== '' ? date('d-m-Y h:i A', strtotime($when)) : '',
+            $csvSafe($txn['atc_name']),
+            $csvSafe($txn['dlc_name']),
+            $stuCnt,
+            number_format((float)$txn['total_share_amount'], 2, '.', ''),
+            number_format((float)$txn['transaction_fee'], 2, '.', ''),
+            number_format((float)$txn['total_amount'], 2, '.', ''),
+            $csvSafe($txn['status']),
+            $csvSafe($txn['razorpay_payment_id'] ?? ''),
+            $csvSafe($txn['failure_reason'] ?? ''),
+        ]);
+    }
+    fclose($out);
+    exit;
+}
 
 // Get ATC list for filter (active ATCs + any historical ATC with a share payment)
 $stmt = $pdo->query("
@@ -1693,7 +1766,11 @@ function portalFd() {
 }
 
 function exportToExcel() {
-    alert('Export functionality will download the payment summary as Excel.\n\nThis feature requires backend implementation.');
+    const params = new URLSearchParams(window.location.search);
+    params.set('export', 'csv');
+    params.delete('page');
+    params.delete('atc_page');
+    window.location.href = `share_payments?${params.toString()}`;
 }
 
 function viewATCDetails(atcId) {
