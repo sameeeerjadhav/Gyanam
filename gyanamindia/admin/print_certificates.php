@@ -372,26 +372,40 @@ $returnQs = http_build_query(array_filter([
 .cstat-sub { font-size:.73rem;font-weight:600;color:#94a3b8;margin-top:.2rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis }
 @media (max-width:768px) { .cert-stats { grid-template-columns:1fr !important } }
 
-/* Filter bar — balanced 2-row grid */
-.cert-filters { display:flex;flex-direction:column;gap:.85rem;margin-bottom:1.25rem;background:#fff;padding:1.15rem 1.25rem;border-radius:16px;border:1.5px solid #e5e7eb;box-shadow:0 2px 10px rgba(15,23,42,.03) }
-.cf-row { display:grid;gap:.75rem;align-items:end }
-.cf-row.cf-row-top { grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.4fr) }
-.cf-row.cf-row-bot { grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1.2fr) auto }
-.cf-grp { display:flex;flex-direction:column;gap:.3rem;min-width:0 }
+/* Collapsible filter panel — clean toggle bar + balanced 2x3 grid */
+.cert-filters-card { margin-bottom:1.25rem;background:#fff;border-radius:16px;border:1.5px solid #e5e7eb;box-shadow:0 2px 10px rgba(15,23,42,.03);overflow:hidden }
+.cf-head { display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.85rem 1.2rem }
+.cf-toggle { flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:0;background:transparent;border:none;cursor:pointer;font-family:var(--font);text-align:left;color:#0f172a }
+.cf-toggle-left { display:flex;align-items:center;gap:.6rem;min-width:0;flex-wrap:wrap }
+.cf-toggle-icon { width:34px;height:34px;border-radius:9px;background:#eef2ff;color:#4361ee;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0 }
+.cf-toggle-icon svg { width:16px;height:16px }
+.cf-toggle-title { font-size:.9rem;font-weight:800;color:#0f172a;letter-spacing:-.01em }
+.cf-badge { display:inline-flex;align-items:center;padding:.18rem .58rem;border-radius:999px;background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe;font-size:.7rem;font-weight:800;white-space:nowrap }
+.cf-hint { font-size:.76rem;font-weight:600;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis }
+.cf-chevron { width:18px;height:18px;color:#64748b;flex-shrink:0;transition:transform .2s ease }
+.cert-filters-card.is-open .cf-chevron { transform:rotate(180deg) }
+.cf-head-clear { height:34px;padding:0 .85rem;background:#f8fafc;color:#475569;border:1.5px solid #e2e8f0;border-radius:8px;font-weight:700;font-size:.76rem;text-decoration:none;display:inline-flex;align-items:center;font-family:var(--font);white-space:nowrap;flex-shrink:0 }
+.cf-head-clear:hover { background:#e2e8f0;color:#0f172a }
+.cert-filters { display:none;flex-direction:column;gap:.95rem;padding:1.1rem 1.2rem 1.2rem;border-top:1px solid #f1f5f9;background:#fcfdff }
+.cert-filters-card.is-open .cert-filters { display:flex }
+.cf-row { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.85rem;align-items:end }
+.cf-grp { display:flex;flex-direction:column;gap:.35rem;min-width:0 }
 .cf-grp label { font-size:.69rem;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:.045em;line-height:1 }
 .cf-grp select,.cf-grp input { width:100%;min-width:0;height:40px;padding:0 .78rem;border:1.5px solid #e2e8f0;border-radius:9px;font-family:var(--font);font-size:.84rem;color:#0f172a;outline:none;background:#fff;box-sizing:border-box;transition:border-color .18s,box-shadow .18s }
 .cf-grp select:focus,.cf-grp input:focus { border-color:#6366f1;box-shadow:0 0 0 3px rgba(99,102,241,.12) }
-.cf-actions { display:flex;gap:.5rem;align-items:center;justify-content:flex-end }
-.btn-apply { height:40px;padding:0 1.25rem;background:#6366f1;color:#fff;border:none;border-radius:9px;font-weight:700;font-size:.84rem;cursor:pointer;font-family:var(--font);white-space:nowrap;transition:background .18s }
-.btn-apply:hover { background:#4f46e5 }
-.btn-clr { height:40px;padding:0 1rem;background:#f8fafc;color:#475569;border:1.5px solid #e2e8f0;border-radius:9px;font-weight:700;font-size:.84rem;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;font-family:var(--font);white-space:nowrap }
+.cf-actions { display:flex;gap:.55rem;align-items:center;justify-content:flex-end;padding-top:.2rem;border-top:1px dashed #e5e7eb }
+.btn-apply { height:38px;padding:0 1.35rem;background:linear-gradient(135deg,#6366f1,#4f46e5);color:#fff;border:none;border-radius:9px;font-weight:700;font-size:.83rem;cursor:pointer;font-family:var(--font);white-space:nowrap;transition:opacity .18s,transform .15s }
+.btn-apply:hover { opacity:.94;transform:translateY(-1px) }
+.btn-clr { height:38px;padding:0 1rem;background:#f8fafc;color:#475569;border:1.5px solid #e2e8f0;border-radius:9px;font-weight:700;font-size:.83rem;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;font-family:var(--font);white-space:nowrap }
 .btn-clr:hover { background:#e2e8f0;color:#0f172a }
 @media (max-width:960px) {
-    .cf-row.cf-row-top, .cf-row.cf-row-bot { grid-template-columns:1fr 1fr }
-    .cf-actions { justify-content:flex-start }
+    .cf-row { grid-template-columns:1fr 1fr }
 }
 @media (max-width:600px) {
-    .cf-row.cf-row-top, .cf-row.cf-row-bot { grid-template-columns:1fr }
+    .cf-row { grid-template-columns:1fr }
+    .cf-actions { justify-content:stretch }
+    .cf-actions .btn-apply, .cf-actions .btn-clr { flex:1;justify-content:center }
+    .cf-hint { display:none }
 }
 
 /* Info bar */
@@ -521,82 +535,115 @@ $returnQs = http_build_query(array_filter([
             </span>
         </div>
 
-        <!-- Filters -->
-        <form method="GET" class="cert-filters">
-            <?php if ($filterMode === 'print_pending'): ?>
-            <input type="hidden" name="filter" value="print_pending">
-            <div style="padding:.65rem .9rem;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:.82rem;font-weight:700">
-                Showing certificate printing pending only
-                <a href="<?= htmlspecialchars($certPageSelf) ?>" style="margin-left:.5rem;color:#2563eb">Clear filter</a>
+        <!-- Collapsible Filters -->
+        <?php
+        $activeFilterCount = 0;
+        if ($filterDlc) $activeFilterCount++;
+        if ($filterCenterType !== '') $activeFilterCount++;
+        if ($filterAtc) $activeFilterCount++;
+        if ($filterCourseType !== '') $activeFilterCount++;
+        if ($filterCourse !== '') $activeFilterCount++;
+        if ($filterSearch !== '') $activeFilterCount++;
+        if ($filterMode === 'print_pending') $activeFilterCount++;
+        $filtersOpen = ($activeFilterCount > 0);
+        $clearUrl = pathinfo($certPageSelf, PATHINFO_FILENAME);
+        ?>
+        <div class="cert-filters-card<?= $filtersOpen ? ' is-open' : '' ?>" id="certFiltersCard">
+            <div class="cf-head">
+                <button type="button" class="cf-toggle" id="cfToggle" aria-expanded="<?= $filtersOpen ? 'true' : 'false' ?>" aria-controls="certFiltersForm">
+                    <span class="cf-toggle-left">
+                        <span class="cf-toggle-icon" aria-hidden="true">
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                        </span>
+                        <span class="cf-toggle-title">Filters</span>
+                        <?php if ($activeFilterCount > 0): ?>
+                        <span class="cf-badge"><?= $activeFilterCount ?> active</span>
+                        <?php else: ?>
+                        <span class="cf-hint">Click to filter by DLC, centre type, ATC, course, or student</span>
+                        <?php endif; ?>
+                    </span>
+                    <svg class="cf-chevron" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <?php if ($activeFilterCount > 0): ?>
+                <a href="<?= htmlspecialchars($clearUrl) ?>" class="cf-head-clear">Clear</a>
+                <?php endif; ?>
             </div>
-            <?php endif; ?>
-            <div class="cf-row cf-row-top">
-                <div class="cf-grp">
-                    <label for="pcDlc">DLC Office</label>
-                    <select name="dlc_id" id="pcDlc">
-                        <option value="">— All DLCs —</option>
-                        <?php foreach ($dlcList as $d): ?>
-                        <option value="<?= $d['id'] ?>" <?= $filterDlc == $d['id'] ? 'selected' : '' ?>><?= htmlspecialchars($d['name']) ?></option>
-                        <?php endforeach; ?>
-                    </select>
+            <form method="GET" action="<?= htmlspecialchars($clearUrl) ?>" class="cert-filters" id="certFiltersForm">
+                <?php if ($filterMode === 'print_pending'): ?>
+                <input type="hidden" name="filter" value="print_pending">
+                <div style="padding:.65rem .9rem;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:.82rem;font-weight:700">
+                    Showing certificate printing pending only
+                    <a href="<?= htmlspecialchars($clearUrl) ?>" style="margin-left:.5rem;color:#2563eb">Clear filter</a>
                 </div>
-                <div class="cf-grp">
-                    <label for="pcCenterType">Center Type</label>
-                    <select name="center_type" id="pcCenterType">
-                        <option value="">— All Center Types —</option>
-                        <?php foreach ($centerTypes as $ct): ?>
-                        <option value="<?= htmlspecialchars($ct) ?>" <?= strcasecmp($filterCenterType, $ct) === 0 ? 'selected' : '' ?>><?= htmlspecialchars($ct) ?></option>
-                        <?php endforeach; ?>
-                    </select>
+                <?php endif; ?>
+                <div class="cf-row">
+                    <div class="cf-grp">
+                        <label for="pcDlc">DLC Office</label>
+                        <select name="dlc_id" id="pcDlc">
+                            <option value="">— All DLCs —</option>
+                            <?php foreach ($dlcList as $d): ?>
+                            <option value="<?= $d['id'] ?>" <?= $filterDlc == $d['id'] ? 'selected' : '' ?>><?= htmlspecialchars($d['name']) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="cf-grp">
+                        <label for="pcCenterType">Center Type</label>
+                        <select name="center_type" id="pcCenterType">
+                            <option value="">— All Center Types —</option>
+                            <?php foreach ($centerTypes as $ct): ?>
+                            <option value="<?= htmlspecialchars($ct) ?>" <?= strcasecmp($filterCenterType, $ct) === 0 ? 'selected' : '' ?>><?= htmlspecialchars($ct) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="cf-grp">
+                        <label for="pcAtc">ATC Center</label>
+                        <select name="atc_id" id="pcAtc">
+                            <option value="">— All ATCs —</option>
+                            <?php foreach ($atcList as $a): ?>
+                            <option value="<?= $a['id'] ?>"
+                                data-dlc="<?= $a['dlc_id'] ?>"
+                                data-center-type="<?= htmlspecialchars((string)($a['center_type'] ?? '')) ?>"
+                                <?= $filterAtc == $a['id'] ? 'selected' : '' ?>>
+                                <?= htmlspecialchars($a['name']) ?><?= $a['atc_code'] ? ' (' . htmlspecialchars($a['atc_code']) . ')' : '' ?>
+                            </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
                 </div>
-                <div class="cf-grp">
-                    <label for="pcAtc">ATC Center</label>
-                    <select name="atc_id" id="pcAtc">
-                        <option value="">— All ATCs —</option>
-                        <?php foreach ($atcList as $a): ?>
-                        <option value="<?= $a['id'] ?>"
-                            data-dlc="<?= $a['dlc_id'] ?>"
-                            data-center-type="<?= htmlspecialchars((string)($a['center_type'] ?? '')) ?>"
-                            <?= $filterAtc == $a['id'] ? 'selected' : '' ?>>
-                            <?= htmlspecialchars($a['name']) ?><?= $a['atc_code'] ? ' (' . htmlspecialchars($a['atc_code']) . ')' : '' ?>
-                        </option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-            </div>
-            <div class="cf-row cf-row-bot">
-                <div class="cf-grp">
-                    <label for="pcCourseType">Course Type</label>
-                    <select name="course_type" id="pcCourseType">
-                        <option value="">— All Course Types —</option>
-                        <?php foreach ($courseTypes as $ct): ?>
-                        <option value="<?= htmlspecialchars($ct) ?>" <?= strcasecmp($filterCourseType, $ct) === 0 ? 'selected' : '' ?>><?= htmlspecialchars($ct) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="cf-grp">
-                    <label for="pcCourse">Course</label>
-                    <select name="course" id="pcCourse">
-                        <option value="">— All Courses —</option>
-                        <?php foreach ($courseList as $c): ?>
-                        <option value="<?= htmlspecialchars($c) ?>"
-                            data-type="<?= htmlspecialchars($courseTypeMap[$normalizeCourseKey((string)$c)] ?? '') ?>"
-                            <?= $filterCourse === $c ? 'selected' : '' ?>><?= htmlspecialchars($c) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="cf-grp">
-                    <label for="pcSearch">Search</label>
-                    <input type="text" name="search" id="pcSearch" placeholder="Name, Reg ID, Roll No…" value="<?= htmlspecialchars($filterSearch) ?>">
+                <div class="cf-row">
+                    <div class="cf-grp">
+                        <label for="pcCourseType">Course Type</label>
+                        <select name="course_type" id="pcCourseType">
+                            <option value="">— All Course Types —</option>
+                            <?php foreach ($courseTypes as $ct): ?>
+                            <option value="<?= htmlspecialchars($ct) ?>" <?= strcasecmp($filterCourseType, $ct) === 0 ? 'selected' : '' ?>><?= htmlspecialchars($ct) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="cf-grp">
+                        <label for="pcCourse">Course</label>
+                        <select name="course" id="pcCourse">
+                            <option value="">— All Courses —</option>
+                            <?php foreach ($courseList as $c): ?>
+                            <option value="<?= htmlspecialchars($c) ?>"
+                                data-type="<?= htmlspecialchars($courseTypeMap[$normalizeCourseKey((string)$c)] ?? '') ?>"
+                                <?= $filterCourse === $c ? 'selected' : '' ?>><?= htmlspecialchars($c) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="cf-grp">
+                        <label for="pcSearch">Search</label>
+                        <input type="text" name="search" id="pcSearch" placeholder="Name, Reg ID, Roll No…" value="<?= htmlspecialchars($filterSearch) ?>">
+                    </div>
                 </div>
                 <div class="cf-actions">
-                    <button type="submit" class="btn-apply">Apply</button>
-                    <?php if ($filterDlc || $filterCenterType !== '' || $filterAtc || $filterCourseType !== '' || $filterCourse || $filterSearch): ?>
-                    <a href="<?= htmlspecialchars(pathinfo($certPageSelf, PATHINFO_FILENAME)) ?>" class="btn-clr">Clear</a>
+                    <?php if ($activeFilterCount > 0): ?>
+                    <a href="<?= htmlspecialchars($clearUrl) ?>" class="btn-clr">Clear All</a>
                     <?php endif; ?>
+                    <button type="submit" class="btn-apply">Apply Filters</button>
                 </div>
-            </div>
-        </form>
+            </form>
+        </div>
 
         <!-- Info bar -->
         <div class="info-bar">
@@ -778,8 +825,17 @@ $returnQs = http_build_query(array_filter([
 
 <script src="../assets/js/dashboard.js"></script>
 <script>
-// Filter ATC dropdown by DLC + Center Type and Course dropdown by Course Type (no synthetic change events!)
+// Collapsible Filters toggle + filter ATC dropdown by DLC/Center Type & Course dropdown by Course Type
 (function() {
+    const filtersCard = document.getElementById('certFiltersCard');
+    const toggleBtn = document.getElementById('cfToggle');
+    if (filtersCard && toggleBtn) {
+        toggleBtn.addEventListener('click', () => {
+            const open = filtersCard.classList.toggle('is-open');
+            toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+    }
+
     const dlcSel = document.querySelector('select[name="dlc_id"]');
     const centerTypeSel = document.querySelector('select[name="center_type"]');
     const atcSel = document.querySelector('select[name="atc_id"]');
