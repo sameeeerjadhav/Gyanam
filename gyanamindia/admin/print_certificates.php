@@ -86,22 +86,50 @@ $centerTypes = array_values($centerTypes);
 $courseList = [];
 $courseTypes = [];
 $courseTypeMap = [];
+$normalizeCourseKey = static function (string $name): string {
+    return mb_strtolower(trim(preg_replace('/\s+/u', ' ', $name) ?? $name));
+};
 try {
     $courseList = $pdo->query("SELECT DISTINCT course FROM admissions WHERE course IS NOT NULL AND course != '' ORDER BY course")->fetchAll(PDO::FETCH_COLUMN);
 } catch (Exception $e) {}
 try {
-    $ctRows = $pdo->query("SELECT course_name, course_type FROM courses WHERE status = 'Active' AND course_type IS NOT NULL AND TRIM(course_type) != ''")->fetchAll(PDO::FETCH_ASSOC) ?: [];
+    $ctRows = $pdo->query("SELECT course_name, course_type, status FROM courses WHERE course_type IS NOT NULL AND TRIM(course_type) != '' ORDER BY (status = 'Active') DESC, id DESC")->fetchAll(PDO::FETCH_ASSOC) ?: [];
     foreach ($ctRows as $cr) {
         $cn = trim((string)($cr['course_name'] ?? ''));
         $ct = trim((string)($cr['course_type'] ?? ''));
         if ($cn !== '' && $ct !== '') {
-            $courseTypeMap[$cn] = $ct;
-            $courseTypes[$ct] = $ct;
+            $k = $normalizeCourseKey($cn);
+            if (!isset($courseTypeMap[$k])) {
+                $courseTypeMap[$k] = $ct;
+            }
+            if (($cr['status'] ?? '') === 'Active') {
+                $courseTypes[$ct] = $ct;
+            }
         }
     }
-    natcasesort($courseTypes);
-    $courseTypes = array_values($courseTypes);
 } catch (Exception $e) {}
+// Infer missing course_type for admission courses (e.g. Typing/Abacus/Vedic name mismatch)
+foreach ($courseList as $cnRaw) {
+    $cn = trim((string)$cnRaw);
+    if ($cn === '') {
+        continue;
+    }
+    $k = $normalizeCourseKey($cn);
+    if (!isset($courseTypeMap[$k])) {
+        if (isTypingCourse(null, $cn)) {
+            $courseTypeMap[$k] = 'Typing';
+            $courseTypes['Typing'] = 'Typing';
+        } elseif (preg_match('/\babacus\b/i', $cn)) {
+            $courseTypeMap[$k] = 'Abacus';
+            $courseTypes['Abacus'] = 'Abacus';
+        } elseif (preg_match('/\bvedic\b/i', $cn)) {
+            $courseTypeMap[$k] = 'Vedic Maths';
+            $courseTypes['Vedic Maths'] = 'Vedic Maths';
+        }
+    }
+}
+natcasesort($courseTypes);
+$courseTypes = array_values($courseTypes);
 
 // ── Filters ───────────────────────────────────────────────────────────────────
 $filterDlc        = isset($_GET['dlc_id'])    && $_GET['dlc_id']    !== '' ? (int)$_GET['dlc_id']    : 0;
@@ -112,11 +140,11 @@ $filterCourse     = trim($_GET['course']  ?? '');
 $filterSearch     = trim($_GET['search']  ?? '');
 $filterMode       = trim($_GET['filter']  ?? ''); // print_pending = passed / pending print only
 
-// ── Exam pass index: centre-scoped when ATC selected; otherwise skip full dump ─
+// ── Exam pass index: centre-scoped when ATC selected; otherwise cached full index ─
 $passedIdentifiers = [];
 $integrationReady  = function_exists('examIntegrationReady') && examIntegrationReady();
-$requireScopeHint = ($filterAtc <= 0 && $filterDlc <= 0 && $filterCenterType === '' && $filterSearch === '' && $filterCourse === '' && $filterCourseType === '');
-if ($integrationReady && !$requireScopeHint) {
+$requireScopeHint  = false; // Always show all active students by default (paginated 50/page)
+if ($integrationReady) {
     if ($filterAtc > 0 && function_exists('buildExamPassIndexForCentre')) {
         $atcCodeRow = '';
         $atcNameRow = '';
@@ -129,7 +157,6 @@ if ($integrationReady && !$requireScopeHint) {
         }
         $passedIdentifiers = buildExamPassIndexForCentre($atcCodeRow, $atcNameRow);
     } elseif (function_exists('fetchAllExamResultsComplete')) {
-        // DLC / search scoped lists still need the pass index (cached ~3 min)
         $res = fetchAllExamResultsComplete();
         if ($res['success'] && isset($res['data']['submissions'])) {
             $passedIdentifiers = buildExamPassIndex($res['data']['submissions']);
@@ -137,8 +164,9 @@ if ($integrationReady && !$requireScopeHint) {
     }
 }
 
-// ── Fetch students (paged; require ATC/DLC/search/course to avoid full portal load) ─
-$where  = ['a.status = \'Active\''];
+// ── Fetch students (all active students by default, paginated 50/page) ────────
+$courseTypeExpr = "(SELECT c2.course_type FROM courses c2 WHERE LOWER(TRIM(c2.course_name)) = LOWER(TRIM(a.course)) ORDER BY (c2.status = 'Active') DESC, c2.id DESC LIMIT 1)";
+$where  = ["a.status = 'Active'"];
 $params = [];
 $pagerParams = paginationParams(50);
 $pager = paginationMeta(0, $pagerParams);
@@ -150,49 +178,59 @@ if ($filterAtc) {
     $where[] = 'atc.dlc_id = ?'; $params[] = $filterDlc;
 }
 if ($filterCenterType !== '') {
-    $where[] = 'atc.center_type = ?'; $params[] = $filterCenterType;
+    $where[] = "LOWER(TRIM(COALESCE(atc.center_type, ''))) = LOWER(TRIM(?))";
+    $params[] = $filterCenterType;
 }
 if ($filterCourseType !== '') {
-    $where[] = 'c.course_type = ?'; $params[] = $filterCourseType;
+    $ctLower = strtolower($filterCourseType);
+    if (str_contains($ctLower, 'typing')) {
+        $where[] = "(LOWER(COALESCE($courseTypeExpr, '')) LIKE '%typing%' OR LOWER(COALESCE(a.course, '')) LIKE '%typing%')";
+    } elseif ($ctLower === 'abacus') {
+        $where[] = "(LOWER(COALESCE($courseTypeExpr, '')) = 'abacus' OR LOWER(COALESCE(a.course, '')) LIKE '%abacus%')";
+    } elseif (str_contains($ctLower, 'vedic')) {
+        $where[] = "(LOWER(COALESCE($courseTypeExpr, '')) LIKE '%vedic%' OR LOWER(COALESCE(a.course, '')) LIKE '%vedic%')";
+    } elseif ($ctLower === 'it') {
+        $where[] = "(UPPER(TRIM(COALESCE($courseTypeExpr, ''))) = 'IT' AND LOWER(COALESCE(a.course, '')) NOT LIKE '%typing%')";
+    } else {
+        $where[] = "LOWER(TRIM(COALESCE($courseTypeExpr, ''))) = LOWER(TRIM(?))";
+        $params[] = $filterCourseType;
+    }
 }
 if ($filterCourse !== '') {
-    $where[] = 'a.course = ?'; $params[] = $filterCourse;
+    $where[] = 'LOWER(TRIM(a.course)) = LOWER(TRIM(?))';
+    $params[] = $filterCourse;
 }
 if ($filterSearch !== '') {
     $where[] = "(CONCAT(a.first_name,' ',COALESCE(a.middle_name,''),' ',a.last_name) LIKE ? OR a.roll_no LIKE ? OR a.registration_id LIKE ?)";
     $s = "%$filterSearch%"; $params = array_merge($params, [$s, $s, $s]);
 }
 
-if (!$requireScopeHint) {
-    try {
-        $whereSql = implode(' AND ', $where);
-        $countSql = "SELECT COUNT(*) FROM admissions a
-            LEFT JOIN atc_centers atc ON atc.id = a.atc_id
-            LEFT JOIN courses c ON c.course_name = a.course AND c.status = 'Active'
-            WHERE $whereSql";
-        $cStmt = $pdo->prepare($countSql);
-        $cStmt->execute($params);
-        $pager = paginationMeta((int)$cStmt->fetchColumn(), $pagerParams);
+try {
+    $whereSql = implode(' AND ', $where);
+    $countSql = "SELECT COUNT(*) FROM admissions a
+        LEFT JOIN atc_centers atc ON atc.id = a.atc_id
+        WHERE $whereSql";
+    $cStmt = $pdo->prepare($countSql);
+    $cStmt->execute($params);
+    $pager = paginationMeta((int)$cStmt->fetchColumn(), $pagerParams);
 
-        $sql = "SELECT a.id, a.roll_no, a.registration_id,
-                       CONCAT(a.first_name,' ',COALESCE(NULLIF(TRIM(a.middle_name),''),''),' ',a.last_name) AS student_name,
-                       a.course, a.admission_date, a.photo, a.atc_id,
-                       c.course_type,
-                       atc.name AS atc_name, atc.atc_code,
-                       dlc.name AS dlc_name
-                FROM admissions a
-                LEFT JOIN atc_centers atc ON atc.id = a.atc_id
-                LEFT JOIN dlc_offices dlc ON dlc.id = atc.dlc_id
-                LEFT JOIN courses c ON c.course_name = a.course AND c.status = 'Active'
-                WHERE $whereSql
-                ORDER BY a.admission_date DESC, student_name ASC
-                LIMIT {$pager['per_page']} OFFSET {$pager['offset']}";
-        $stmt = $pdo->prepare($sql);
-        $stmt->execute($params);
-        $students = $stmt->fetchAll(PDO::FETCH_ASSOC);
-    } catch (Exception $e) {
-        $students = [];
-    }
+    $sql = "SELECT a.id, a.roll_no, a.registration_id,
+                   CONCAT(a.first_name,' ',COALESCE(NULLIF(TRIM(a.middle_name),''),''),' ',a.last_name) AS student_name,
+                   a.course, a.admission_date, a.photo, a.atc_id,
+                   $courseTypeExpr AS course_type,
+                   atc.name AS atc_name, atc.atc_code,
+                   dlc.name AS dlc_name
+            FROM admissions a
+            LEFT JOIN atc_centers atc ON atc.id = a.atc_id
+            LEFT JOIN dlc_offices dlc ON dlc.id = atc.dlc_id
+            WHERE $whereSql
+            ORDER BY a.admission_date DESC, student_name ASC
+            LIMIT {$pager['per_page']} OFFSET {$pager['offset']}";
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    $students = $stmt->fetchAll(PDO::FETCH_ASSOC);
+} catch (Exception $e) {
+    $students = [];
 }
 
 $marksMap = getAdmissionAtcMarksMap($pdo, array_column($students, 'id'));
@@ -542,7 +580,7 @@ $returnQs = http_build_query(array_filter([
                         <option value="">— All Courses —</option>
                         <?php foreach ($courseList as $c): ?>
                         <option value="<?= htmlspecialchars($c) ?>"
-                            data-type="<?= htmlspecialchars($courseTypeMap[$c] ?? '') ?>"
+                            data-type="<?= htmlspecialchars($courseTypeMap[$normalizeCourseKey((string)$c)] ?? '') ?>"
                             <?= $filterCourse === $c ? 'selected' : '' ?>><?= htmlspecialchars($c) ?></option>
                         <?php endforeach; ?>
                     </select>
@@ -554,7 +592,7 @@ $returnQs = http_build_query(array_filter([
                 <div class="cf-actions">
                     <button type="submit" class="btn-apply">Apply</button>
                     <?php if ($filterDlc || $filterCenterType !== '' || $filterAtc || $filterCourseType !== '' || $filterCourse || $filterSearch): ?>
-                    <a href="<?= htmlspecialchars($certPageSelf) ?>" class="btn-clr">Clear</a>
+                    <a href="<?= htmlspecialchars(pathinfo($certPageSelf, PATHINFO_FILENAME)) ?>" class="btn-clr">Clear</a>
                     <?php endif; ?>
                 </div>
             </div>
@@ -604,7 +642,7 @@ $returnQs = http_build_query(array_filter([
                     $regId    = $s['registration_id'] ?: ('GYANAM' . $s['id']);
                 ?>
                 <tr>
-                    <td style="color:#9ca3af;font-size:.75rem"><?= $idx + 1 ?></td>
+                    <td style="color:#9ca3af;font-size:.75rem"><?= (int)$pager['from'] + $idx ?></td>
 
                     <td>
                         <div class="stu-cell">
