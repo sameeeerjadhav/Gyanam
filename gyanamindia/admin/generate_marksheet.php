@@ -316,8 +316,9 @@ if ($isSample && ($forceBrand === 'abacus' || $forceBrand === 'it' || $forceBran
 }
 
 $speeds = typingMarksheetSpeedDefaults($courseName);
+$typingLang = typingCourseLanguage($courseName);
 if ($isTyping && ($contents === '—' || $contents === '')) {
-    $contents = typingMarksheetDefaultContents($speeds['wpm']);
+    $contents = typingMarksheetDefaultContents($speeds['wpm'], $typingLang);
 }
 
 $typingObtained = null;
@@ -334,7 +335,7 @@ if ($isTyping && !$isSample) {
 } elseif ($isTyping && $isSample && $forceBrand === 'typing') {
     $typingObtained = allocateScoreAcrossMaxes($score, array_map(
         static fn($p) => (int)$p['max'],
-        typingMarksheetParticulars($speeds['wpm'], $speeds['kph'])
+        typingMarksheetParticulars($speeds['wpm'], $speeds['kph'], $typingLang)
     ));
 }
 

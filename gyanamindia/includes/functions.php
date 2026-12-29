@@ -5327,14 +5327,31 @@ function typingMarksheetSpeedDefaults(?string $courseName = null): array
 }
 
 /**
+ * Detect typing course language from course name (defaults to 'English').
+ */
+function typingCourseLanguage(string $courseName): string
+{
+    $hasEn = (bool)preg_match('/\benglish\b/i', $courseName);
+    $hasMr = (bool)preg_match('/\bmarathi\b/i', $courseName);
+    $hasHi = (bool)preg_match('/\bhindi\b/i', $courseName);
+    $langs = array_values(array_filter([
+        $hasEn ? 'English' : null,
+        $hasMr ? 'Marathi' : null,
+        $hasHi ? 'Hindi' : null,
+    ]));
+    return $langs !== [] ? implode(' & ', $langs) : 'English';
+}
+
+/**
  * Typing marksheet particular rows (max marks sum to 100), MCCE-style.
  *
  * @return list<array{key:string,label:string,max:int}>
  */
-function typingMarksheetParticulars(int $wpm = 30, int $kph = 9000): array
+function typingMarksheetParticulars(int $wpm = 30, int $kph = 9000, string $language = 'English'): array
 {
+    $lang = trim($language) !== '' ? trim($language) : 'English';
     return [
-        ['key' => 'typing_speed', 'label' => "Computer Typing Speed @ {$wpm} WPM English", 'max' => 20],
+        ['key' => 'typing_speed', 'label' => "Computer Typing Speed @ {$wpm} WPM {$lang}", 'max' => 20],
         ['key' => 'data_entry', 'label' => "Data Entry Speed (Key depressed per hour) {$kph} KPH", 'max' => 30],
         ['key' => 'email', 'label' => 'E-Mail', 'max' => 5],
         ['key' => 'letter', 'label' => 'Letter', 'max' => 15],
@@ -5343,9 +5360,10 @@ function typingMarksheetParticulars(int $wpm = 30, int $kph = 9000): array
     ];
 }
 
-function typingMarksheetDefaultContents(int $wpm = 30): string
+function typingMarksheetDefaultContents(int $wpm = 30, string $language = 'English'): string
 {
-    return "Introduction of Computers & Windows, Internet & its uses, Practice of English Keyboard & Typing with {$wpm} WPM";
+    $lang = trim($language) !== '' ? trim($language) : 'English';
+    return "Introduction of Computers & Windows, Internet & its uses, Practice of {$lang} Keyboard & Typing with {$wpm} WPM";
 }
 
 function ensureAdmissionTypingMarksSchema(PDO $pdo): void

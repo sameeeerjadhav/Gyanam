@@ -41,6 +41,7 @@ function outputStatementOfMarksPdf(array $d): ?string
     $preview = !empty($d['preview']);
     $filename = (string)($d['filename'] ?? ('Marksheet_' . preg_replace('/[^A-Za-z0-9_\-]/', '_', $studentId) . '.pdf'));
 
+    $typingLang = typingCourseLanguage($courseName);
     if ($isTyping) {
         if (preg_match('/\b(wpm|kph|typing\s*speed|key\s*depressed)\b/i', $courseName)) {
             $courseDisplay = $courseName;
@@ -48,7 +49,9 @@ function outputStatementOfMarksPdf(array $d): ?string
             $courseDisplay = $courseName . "\nTyping Speed - {$wpm} WPM Key depressed per hour - {$kph} KPH";
         }
         if (trim($contents) === '' || $contents === '—') {
-            $contents = typingMarksheetDefaultContents($wpm);
+            $contents = typingMarksheetDefaultContents($wpm, $typingLang);
+        } elseif ($typingLang !== 'English') {
+            $contents = preg_replace('/\bPractice of English Keyboard\b/i', "Practice of {$typingLang} Keyboard", $contents) ?? $contents;
         }
     } else {
         $courseDisplay = $courseName;
@@ -325,7 +328,7 @@ function outputStatementOfMarksPdf(array $d): ?string
     $cell($x + $pW + $mW + $pctW, $marksY, $gW, $marksHdrH, 'Grade', true, 'C', $FONT, 'B');
 
     if ($isTyping) {
-        $parts = typingMarksheetParticulars($wpm, $kph);
+        $parts = typingMarksheetParticulars($wpm, $kph, $typingLang);
         $maxes = array_map(static fn($p) => (int)$p['max'], $parts);
         if (is_array($typingObtained) && count($typingObtained) === count($parts)) {
             $obtained = [];

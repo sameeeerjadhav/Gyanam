@@ -148,6 +148,7 @@ foreach ($students as $s) {
         'is_typing' => $isTyping,
         'wpm' => $speeds['wpm'],
         'kph' => $speeds['kph'],
+        'language' => typingCourseLanguage((string)($s['course'] ?? '')),
         'typing_by_key' => $typingSaved['by_key'] ?? new stdClass(),
         'saved_exam_40' => $itSaved !== null && isset($itSaved['exam_marks']) && $itSaved['exam_marks'] !== null
             ? (int)$itSaved['exam_marks'] : null,
@@ -451,9 +452,10 @@ const photoPlaceholder = document.getElementById('photoPlaceholder');
 function typingPartsForStudent(s) {
     const wpm = s.wpm || 30;
     const kph = s.kph || 9000;
+    const lang = s.language || 'English';
     return typingPartsBase.map(p => {
         let label = p.label;
-        if (p.key === 'typing_speed') label = 'Computer Typing Speed @ ' + wpm + ' WPM English';
+        if (p.key === 'typing_speed') label = 'Computer Typing Speed @ ' + wpm + ' WPM ' + lang;
         if (p.key === 'data_entry') label = 'Data Entry Speed (Key depressed per hour) ' + kph + ' KPH';
         return { key: p.key, label, max: p.max };
     });

@@ -251,7 +251,7 @@ foreach ($students as $s) {
                     </thead>
                     <tbody>
                     <?php foreach ($rows as $i => $r):
-                        $parts = typingMarksheetParticulars((int)$r['wpm'], (int)$r['kph']);
+                        $parts = typingMarksheetParticulars((int)$r['wpm'], (int)$r['kph'], typingCourseLanguage((string)$r['course']));
                     ?>
                         <tr data-search="<?= htmlspecialchars(mb_strtolower($r['name'] . ' ' . $r['reg_id'] . ' ' . $r['course'])) ?>">
                             <td><?= (int)$pager['from'] + $i ?></td>

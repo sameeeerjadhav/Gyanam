@@ -202,6 +202,49 @@ $tests = [
             }
         }
     },
+    'typing marksheet detects Marathi/Hindi/English language and fixes stale contents' => static function (): void {
+        same('Marathi', typingCourseLanguage('Certificate in Intermediate Marathi Typing & Data Entry Typing Speed -40 WPM Key depressed per hour -12000 KPH'));
+        same('Hindi', typingCourseLanguage('Certificate in Beginner Hindi Typing & Data Entry 30 WPM'));
+        same('English', typingCourseLanguage('Certificate in Expert English Typing 50 WPM'));
+        same('English & Marathi', typingCourseLanguage('English & Marathi Typing 30 WPM'));
+        same('English', typingCourseLanguage('Typing Course 30 WPM'));
+
+        $mrParts = typingMarksheetParticulars(40, 12000, 'Marathi');
+        same('Computer Typing Speed @ 40 WPM Marathi', $mrParts[0]['label']);
+        check(str_contains(typingMarksheetDefaultContents(40, 'Marathi'), 'Practice of Marathi Keyboard & Typing with 40 WPM'), 'Default contents must use Marathi');
+
+        $pdf = (string) outputStatementOfMarksPdf([
+            'student_id'      => 'GIIT202699',
+            'full_name'       => 'Rajesh Dnyaneshwar Wani',
+            'atc_name'        => 'Matrix Computer Institute',
+            'course_name'     => 'Certificate in Intermediate Marathi Typing & Data Entry Typing Speed -40 WPM Key depressed per hour -12000 KPH',
+            'course_contents' => 'Introduction of Computers & Windows, Internet & its uses, Practice of English Keyboard & Typing with 40 WPM',
+            'duration'        => '3 months',
+            'month_year'      => 'December-2026',
+            'center_code'     => '202600040',
+            'score'           => 89,
+            'grade'           => 'A+',
+            'brand'           => 'it',
+            'is_typing'       => true,
+            'wpm'             => 40,
+            'kph'             => 12000,
+            'typing_obtained' => [18, 27, 5, 12, 9, 18],
+            'return_string'   => true,
+        ]);
+        check(str_starts_with($pdf, '%PDF'), 'Expected PDF output');
+        preg_match_all('/stream\r?\n(.*?)\r?\nendstream/s', $pdf, $m);
+        $decoded = '';
+        foreach ($m[1] ?? [] as $stream) {
+            $raw = @gzuncompress($stream);
+            if ($raw !== false) {
+                $decoded .= $raw;
+            }
+        }
+        check(str_contains($decoded, 'WPM Marathi'), 'PDF must display WPM Marathi');
+        check(!str_contains($decoded, 'WPM English'), 'PDF must not display WPM English');
+        check(str_contains($decoded, 'Practice of Marathi Keyboard'), 'PDF must rewrite stale English keyboard wording');
+        check(!str_contains($decoded, 'Practice of English Keyboard'), 'PDF must not retain Practice of English Keyboard');
+    },
 ];
 
 echo "Portal Business Rules (gyanamindia)\n";

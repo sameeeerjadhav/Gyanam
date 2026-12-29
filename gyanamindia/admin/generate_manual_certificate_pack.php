@@ -107,7 +107,7 @@ if (function_exists('mb_strlen') && mb_strlen($contents) > 420) {
 $isTyping = isTypingCourse($courseType, $courseName);
 $speeds = typingMarksheetSpeedDefaults($courseName);
 if ($isTyping && ($contents === '—' || $contents === '')) {
-    $contents = typingMarksheetDefaultContents($speeds['wpm']);
+    $contents = typingMarksheetDefaultContents($speeds['wpm'], typingCourseLanguage($courseName));
 }
 
 $isItSplit = false;

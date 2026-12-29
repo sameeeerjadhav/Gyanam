@@ -125,7 +125,7 @@ $brand = courseCertificateBrand(
 $isTyping = isTypingCourse($student['course_type'] ?? null, $courseName);
 $speeds = typingMarksheetSpeedDefaults($courseName);
 if ($isTyping && ($contents === '—' || $contents === '')) {
-    $contents = typingMarksheetDefaultContents($speeds['wpm']);
+    $contents = typingMarksheetDefaultContents($speeds['wpm'], typingCourseLanguage($courseName));
 }
 
 $isItSplit = false;

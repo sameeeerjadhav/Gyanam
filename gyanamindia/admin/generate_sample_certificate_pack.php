@@ -140,7 +140,7 @@ $certBrand = courseCertificateBrand($courseType, $atc['center_type'] ?? null, $c
 $isTyping = isTypingCourse($courseType, $courseName);
 $speeds = typingMarksheetSpeedDefaults($courseName);
 if ($isTyping && ($contents === '—' || $contents === '')) {
-    $contents = typingMarksheetDefaultContents($speeds['wpm']);
+    $contents = typingMarksheetDefaultContents($speeds['wpm'], typingCourseLanguage($courseName));
 }
 
 $isItSplit = isGiitItCourse($courseType, $courseName);
