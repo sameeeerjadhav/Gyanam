@@ -20,34 +20,92 @@ try {
 // ── AJAX handlers ─────────────────────────────────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     header('Content-Type: application/json');
+    requireValidCsrf('json');
     try {
         switch ($_POST['action']) {
 
             case 'create_scheme': {
                 $name       = trim($_POST['name'] ?? '');
                 $type       = $_POST['scheme_type'] ?? 'Admission Count';
-                $trigger    = intval($_POST['trigger_count'] ?? 10);
+                $trigger    = max(1, intval($_POST['trigger_count'] ?? 10));
                 $benefitT   = $_POST['benefit_type'] ?? 'Free Share';
-                $benefitV   = intval($_POST['benefit_value'] ?? 1);
+                $benefitV   = max(1, intval($_POST['benefit_value'] ?? 1));
                 $appTo      = $_POST['applicable_to'] ?? 'All ATCs';
                 $atcTypeF   = trim($_POST['atc_type_filter'] ?? '');
+                $specAtcId  = intval($_POST['specific_atc_id'] ?? 0) ?: null;
                 $desc       = trim($_POST['description'] ?? '');
                 $startDate  = $_POST['start_date'] ?? '';
                 $endDate    = $_POST['end_date'] ?? '';
-                $status     = $_POST['status'] ?? 'Active';
+                $status     = in_array($_POST['status'] ?? 'Active', ['Active','Inactive','Expired'], true) ? $_POST['status'] : 'Active';
 
                 if (!$name || !$startDate || !$endDate) { echo json_encode(['success'=>false,'message'=>'Name, start & end date required.']); exit; }
+                if ($appTo === 'Specific ATC' && !$specAtcId) { echo json_encode(['success'=>false,'message'=>'Please select an ATC center.']); exit; }
 
                 $stmt = $pdo->prepare("INSERT INTO schemes(name,scheme_type,trigger_count,benefit_type,benefit_value,applicable_to,atc_type_filter,description,start_date,end_date,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
-                $stmt->execute([$name,$type,$trigger,$benefitT,$benefitV,$appTo,$atcTypeF?:null,$desc?:null,$startDate,$endDate,$status]);
-                $schemeId = $pdo->lastInsertId();
+                $stmt->execute([$name,$type,$trigger,$benefitT,$benefitV,$appTo,$appTo === 'ATC Type' ? ($atcTypeF?:null) : null,$desc?:null,$startDate,$endDate,$status]);
+                $schemeId = (int)$pdo->lastInsertId();
 
                 // Auto-assign to ATCs based on applicable_to
-                assignSchemeToATCs($pdo, $schemeId, $appTo, $atcTypeF, null);
+                assignSchemeToATCs($pdo, $schemeId, $appTo, $atcTypeF, $specAtcId);
                 // Seed progress rows
                 seedProgress($pdo, $schemeId);
 
                 echo json_encode(['success'=>true,'message'=>'Scheme created and assigned.']);
+                exit;
+            }
+
+            case 'edit_scheme': {
+                $id         = intval($_POST['id'] ?? 0);
+                $name       = trim($_POST['name'] ?? '');
+                $type       = $_POST['scheme_type'] ?? 'Admission Count';
+                $trigger    = max(1, intval($_POST['trigger_count'] ?? 10));
+                $benefitT   = $_POST['benefit_type'] ?? 'Free Share';
+                $benefitV   = max(1, intval($_POST['benefit_value'] ?? 1));
+                $appTo      = $_POST['applicable_to'] ?? 'All ATCs';
+                $atcTypeF   = trim($_POST['atc_type_filter'] ?? '');
+                $specAtcId  = intval($_POST['specific_atc_id'] ?? 0) ?: null;
+                $desc       = trim($_POST['description'] ?? '');
+                $startDate  = $_POST['start_date'] ?? '';
+                $endDate    = $_POST['end_date'] ?? '';
+                $status     = in_array($_POST['status'] ?? 'Active', ['Active','Inactive','Expired'], true) ? $_POST['status'] : 'Active';
+
+                if (!$id || !$name || !$startDate || !$endDate) { echo json_encode(['success'=>false,'message'=>'Scheme ID, name, start & end date required.']); exit; }
+                if ($appTo === 'Specific ATC' && !$specAtcId) { echo json_encode(['success'=>false,'message'=>'Please select an ATC center.']); exit; }
+
+                $pdo->prepare("UPDATE schemes SET name=?,scheme_type=?,trigger_count=?,benefit_type=?,benefit_value=?,applicable_to=?,atc_type_filter=?,description=?,start_date=?,end_date=?,status=? WHERE id=?")
+                    ->execute([$name,$type,$trigger,$benefitT,$benefitV,$appTo,$appTo === 'ATC Type' ? ($atcTypeF?:null) : null,$desc?:null,$startDate,$endDate,$status,$id]);
+
+                if (!empty($_POST['resync_assignments'])) {
+                    $pdo->prepare("DELETE FROM scheme_assignments WHERE scheme_id=?")->execute([$id]);
+                    assignSchemeToATCs($pdo, $id, $appTo, $atcTypeF, $specAtcId);
+                    seedProgress($pdo, $id);
+                }
+
+                echo json_encode(['success'=>true,'message'=>'Scheme updated.']);
+                exit;
+            }
+
+            case 'get_scheme_benefits': {
+                $id = intval($_POST['id'] ?? 0);
+                $st = $pdo->prepare("
+                    SELECT sp.id, sp.atc_id, sp.current_count, sp.benefit_unlocked, sp.unlocked_at, a.name AS atc_name
+                    FROM scheme_progress sp
+                    JOIN atc_centers a ON a.id = sp.atc_id
+                    WHERE sp.scheme_id = ?
+                    ORDER BY sp.benefit_unlocked DESC, a.name ASC
+                ");
+                $st->execute([$id]);
+                echo json_encode(['success'=>true,'data'=>$st->fetchAll(PDO::FETCH_ASSOC)]);
+                exit;
+            }
+
+            case 'update_scheme_benefit': {
+                $pid = intval($_POST['progress_id'] ?? 0);
+                $unlocked = max(0, intval($_POST['benefit_unlocked'] ?? 0));
+                if (!$pid) { echo json_encode(['success'=>false,'message'=>'Invalid record.']); exit; }
+                $pdo->prepare("UPDATE scheme_progress SET benefit_unlocked = ?, unlocked_at = IF(?>0, COALESCE(unlocked_at, NOW()), NULL) WHERE id = ?")
+                    ->execute([$unlocked, $unlocked, $pid]);
+                echo json_encode(['success'=>true,'message'=>'Benefit count updated.']);
                 exit;
             }
 
@@ -126,6 +184,7 @@ function syncAllProgress($pdo) {
 // ── Fetch data ─────────────────────────────────────────────────────────────
 $schemes = $pdo->query("SELECT s.*,
     (SELECT COUNT(DISTINCT sa.atc_id) FROM scheme_assignments sa WHERE sa.scheme_id=s.id) AS assigned_atcs,
+    (SELECT sa2.atc_id FROM scheme_assignments sa2 WHERE sa2.scheme_id=s.id ORDER BY sa2.id ASC LIMIT 1) AS first_atc_id,
     (SELECT SUM(sp.benefit_unlocked) FROM scheme_progress sp WHERE sp.scheme_id=s.id) AS total_unlocked
     FROM schemes s ORDER BY s.created_at DESC")->fetchAll(PDO::FETCH_ASSOC);
 
@@ -259,13 +318,29 @@ $atcList = $pdo->query("SELECT id,name,center_type FROM atc_centers WHERE status
                             <?php if ($sc['description']): ?>
                             <p class="sc-card-desc"><?= htmlspecialchars($sc['description']) ?></p>
                             <?php endif; ?>
-                            <div class="sc-card-actions">
+                            <div class="sc-card-actions" style="flex-wrap:wrap">
+                                <button onclick='openEditModal(<?= htmlspecialchars(json_encode([
+                                    "id" => (int)$sc["id"],
+                                    "name" => $sc["name"],
+                                    "scheme_type" => $sc["scheme_type"],
+                                    "trigger_count" => (int)$sc["trigger_count"],
+                                    "benefit_type" => $sc["benefit_type"],
+                                    "benefit_value" => (int)$sc["benefit_value"],
+                                    "applicable_to" => $sc["applicable_to"],
+                                    "atc_type_filter" => $sc["atc_type_filter"] ?? "",
+                                    "specific_atc_id" => ($sc["applicable_to"] === "Specific ATC" ? (int)($sc["first_atc_id"] ?? 0) : 0),
+                                    "description" => $sc["description"] ?? "",
+                                    "start_date" => $sc["start_date"],
+                                    "end_date" => $sc["end_date"],
+                                    "status" => $sc["status"],
+                                ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE), ENT_QUOTES, "UTF-8") ?>)' class="sc-btn-sm" style="background:#eef2ff;color:#3730a3">Edit</button>
+                                <button onclick="openBenefitsModal(<?= (int)$sc['id'] ?>, <?= htmlspecialchars(json_encode($sc['name']), ENT_QUOTES, 'UTF-8') ?>)" class="sc-btn-sm" style="background:#f5f3ff;color:#6d28d9">Benefits</button>
                                 <?php if ($sc['status'] === 'Active'): ?>
                                     <button onclick="updateStatus(<?= $sc['id'] ?>,'Inactive')" class="sc-btn-sm sc-btn-warn">Deactivate</button>
                                 <?php elseif ($sc['status'] === 'Inactive'): ?>
                                     <button onclick="updateStatus(<?= $sc['id'] ?>,'Active')" class="sc-btn-sm sc-btn-success">Activate</button>
                                 <?php endif; ?>
-                                <button onclick="deleteScheme(<?= $sc['id'] ?>,<?= json_encode($sc['name']) ?>)" class="sc-btn-sm sc-btn-danger">Delete</button>
+                                <button onclick="deleteScheme(<?= $sc['id'] ?>,<?= htmlspecialchars(json_encode($sc['name']), ENT_QUOTES, 'UTF-8') ?>)" class="sc-btn-sm sc-btn-danger">Delete</button>
                             </div>
                         </div>
                     <?php endforeach; ?>
@@ -275,16 +350,17 @@ $atcList = $pdo->query("SELECT id,name,center_type FROM atc_centers WHERE status
     </main>
 </div>
 
-<!-- Create Modal -->
+<!-- Create / Edit Modal -->
 <div class="sc-overlay" id="createModal">
     <div class="sc-modal">
         <div class="sc-modal-header">
-            <h3>🎁 Create New Scheme</h3>
+            <h3 id="scModalTitle">Create New Scheme</h3>
             <button onclick="closeCreateModal()" class="sc-modal-x" title="Close">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
             </button>
         </div>
         <div class="sc-modal-body">
+            <input type="hidden" id="f_id" value="0">
             <div class="sc-form-row">
                 <div class="sc-form-group" style="grid-column:1/-1">
                     <label>Scheme Name *</label>
@@ -319,6 +395,7 @@ $atcList = $pdo->query("SELECT id,name,center_type FROM atc_centers WHERE status
                     <select id="f_applicable" class="sc-input" onchange="toggleAtcFilter()">
                         <option value="All ATCs">All ATCs</option>
                         <option value="ATC Type">By ATC Type</option>
+                        <option value="Specific ATC">Specific ATC</option>
                     </select>
                 </div>
                 <div class="sc-form-group" id="atcTypeRow" style="display:none">
@@ -330,6 +407,15 @@ $atcList = $pdo->query("SELECT id,name,center_type FROM atc_centers WHERE status
                         <option value="IT">IT</option>
                         <option value="Typing">Typing</option>
                         <option value="Other">Other</option>
+                    </select>
+                </div>
+                <div class="sc-form-group" id="specificAtcRow" style="display:none">
+                    <label>Select Specific ATC *</label>
+                    <select id="f_specific_atc" class="sc-input">
+                        <option value="">— Select ATC —</option>
+                        <?php foreach ($atcList as $a): ?>
+                        <option value="<?= (int)$a['id'] ?>"><?= htmlspecialchars($a['name']) ?><?= !empty($a['center_type']) ? ' (' . htmlspecialchars($a['center_type']) . ')' : '' ?></option>
+                        <?php endforeach; ?>
                     </select>
                 </div>
                 <div class="sc-form-group">
@@ -349,13 +435,19 @@ $atcList = $pdo->query("SELECT id,name,center_type FROM atc_centers WHERE status
                     <select id="f_status" class="sc-input">
                         <option value="Active">Active</option>
                         <option value="Inactive">Inactive (save for later)</option>
+                        <option value="Expired">Expired</option>
                     </select>
+                </div>
+                <div class="sc-form-group" id="resyncWrap" style="display:none;justify-content:center">
+                    <label style="display:flex;align-items:center;gap:.45rem;margin-top:1.3rem;cursor:pointer">
+                        <input type="checkbox" id="f_resync"> Re-sync ATC assignments on save
+                    </label>
                 </div>
             </div>
         </div>
         <div class="sc-modal-footer">
             <button onclick="closeCreateModal()" class="sc-btn-cancel">Cancel</button>
-            <button onclick="saveScheme()" class="sc-btn-save">
+            <button onclick="saveScheme()" class="sc-btn-save" id="scSaveBtn">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
                 Create Scheme
             </button>
@@ -363,55 +455,154 @@ $atcList = $pdo->query("SELECT id,name,center_type FROM atc_centers WHERE status
     </div>
 </div>
 
+<!-- Benefits Adjust / Revoke Modal -->
+<div class="sc-overlay" id="benefitsModal">
+    <div class="sc-modal" style="max-width:640px">
+        <div class="sc-modal-header">
+            <h3 id="benTitle">Scheme Benefits</h3>
+            <button onclick="document.getElementById('benefitsModal').classList.remove('active')" class="sc-modal-x" title="Close">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+        </div>
+        <div class="sc-modal-body" id="benBody">Loading...</div>
+        <div class="sc-modal-footer">
+            <button onclick="document.getElementById('benefitsModal').classList.remove('active')" class="sc-btn-cancel">Close</button>
+        </div>
+    </div>
+</div>
+
 <div id="toastCont" style="position:fixed;bottom:1.5rem;right:1.5rem;z-index:99999;display:flex;flex-direction:column;gap:.5rem"></div>
+<?= csrfScriptTag() ?>
+<script src="../assets/js/csrf.js"></script>
 <script src="../assets/js/dashboard.js"></script>
 <script>
+function scFd(fields) {
+    const fd = (typeof portalFormData === 'function') ? portalFormData() : new FormData();
+    if (typeof gyanamAppendCsrf === 'function') gyanamAppendCsrf(fd);
+    Object.entries(fields || {}).forEach(([k, v]) => fd.append(k, String(v ?? '')));
+    return fd;
+}
+function escHtml(v) { return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
 function toggleAtcFilter() {
     const v = document.getElementById('f_applicable').value;
     document.getElementById('atcTypeRow').style.display = v === 'ATC Type' ? '' : 'none';
+    document.getElementById('specificAtcRow').style.display = v === 'Specific ATC' ? '' : 'none';
 }
 
-function openCreateModal() { document.getElementById('createModal').classList.add('active'); }
+function openCreateModal() {
+    document.getElementById('f_id').value = '0';
+    document.getElementById('scModalTitle').textContent = 'Create New Scheme';
+    document.getElementById('scSaveBtn').textContent = 'Create Scheme';
+    document.getElementById('f_name').value = '';
+    document.getElementById('f_type').value = 'Admission Count';
+    document.getElementById('f_trigger').value = '10';
+    document.getElementById('f_benefit_type').value = 'Free Share';
+    document.getElementById('f_benefit_val').value = '1';
+    document.getElementById('f_applicable').value = 'All ATCs';
+    document.getElementById('f_atc_type').value = '';
+    document.getElementById('f_specific_atc').value = '';
+    document.getElementById('f_desc').value = '';
+    document.getElementById('f_start').value = '<?= date('Y-m-d') ?>';
+    document.getElementById('f_end').value = '<?= date('Y-m-d', strtotime('+1 year')) ?>';
+    document.getElementById('f_status').value = 'Active';
+    document.getElementById('resyncWrap').style.display = 'none';
+    document.getElementById('f_resync').checked = false;
+    toggleAtcFilter();
+    document.getElementById('createModal').classList.add('active');
+}
+
+function openEditModal(sc) {
+    document.getElementById('f_id').value = sc.id;
+    document.getElementById('scModalTitle').textContent = 'Edit Scheme';
+    document.getElementById('scSaveBtn').textContent = 'Save Changes';
+    document.getElementById('f_name').value = sc.name || '';
+    document.getElementById('f_type').value = sc.scheme_type || 'Admission Count';
+    document.getElementById('f_trigger').value = sc.trigger_count || 1;
+    document.getElementById('f_benefit_type').value = sc.benefit_type || 'Free Share';
+    document.getElementById('f_benefit_val').value = sc.benefit_value || 1;
+    document.getElementById('f_applicable').value = sc.applicable_to || 'All ATCs';
+    document.getElementById('f_atc_type').value = sc.atc_type_filter || '';
+    document.getElementById('f_specific_atc').value = sc.specific_atc_id || '';
+    document.getElementById('f_desc').value = sc.description || '';
+    document.getElementById('f_start').value = sc.start_date || '';
+    document.getElementById('f_end').value = sc.end_date || '';
+    document.getElementById('f_status').value = sc.status || 'Active';
+    document.getElementById('resyncWrap').style.display = '';
+    document.getElementById('f_resync').checked = false;
+    toggleAtcFilter();
+    document.getElementById('createModal').classList.add('active');
+}
+
 function closeCreateModal(){ document.getElementById('createModal').classList.remove('active'); }
 
 async function saveScheme() {
-    const fd = new FormData();
-    fd.append('action','create_scheme');
-    fd.append('name', document.getElementById('f_name').value.trim());
-    fd.append('scheme_type', document.getElementById('f_type').value);
-    fd.append('trigger_count', document.getElementById('f_trigger').value);
-    fd.append('benefit_type', document.getElementById('f_benefit_type').value);
-    fd.append('benefit_value', document.getElementById('f_benefit_val').value);
-    fd.append('applicable_to', document.getElementById('f_applicable').value);
-    fd.append('atc_type_filter', document.getElementById('f_atc_type').value);
-    fd.append('description', document.getElementById('f_desc').value);
-    fd.append('start_date', document.getElementById('f_start').value);
-    fd.append('end_date', document.getElementById('f_end').value);
-    fd.append('status', document.getElementById('f_status').value);
+    const id = parseInt(document.getElementById('f_id').value || '0', 10);
+    const fd = scFd({
+        action: id > 0 ? 'edit_scheme' : 'create_scheme',
+        id,
+        name: document.getElementById('f_name').value.trim(),
+        scheme_type: document.getElementById('f_type').value,
+        trigger_count: document.getElementById('f_trigger').value,
+        benefit_type: document.getElementById('f_benefit_type').value,
+        benefit_value: document.getElementById('f_benefit_val').value,
+        applicable_to: document.getElementById('f_applicable').value,
+        atc_type_filter: document.getElementById('f_atc_type').value,
+        specific_atc_id: document.getElementById('f_specific_atc').value,
+        description: document.getElementById('f_desc').value,
+        start_date: document.getElementById('f_start').value,
+        end_date: document.getElementById('f_end').value,
+        status: document.getElementById('f_status').value,
+        resync_assignments: document.getElementById('f_resync').checked ? '1' : ''
+    });
     const r = await (await fetch('', {method:'POST', body:fd})).json();
     toast(r.message, r.success ? 'success':'error');
     if (r.success) { closeCreateModal(); setTimeout(()=>location.reload(),900); }
 }
 
+async function openBenefitsModal(id, name) {
+    document.getElementById('benTitle').textContent = 'Unlocked Benefits — ' + name;
+    const body = document.getElementById('benBody');
+    body.innerHTML = '<div style="padding:1.5rem;text-align:center;color:#6b7280">Loading...</div>';
+    document.getElementById('benefitsModal').classList.add('active');
+    const r = await (await fetch('', {method:'POST', body:scFd({action:'get_scheme_benefits', id})})).json();
+    const rows = r.data || [];
+    if (!rows.length) {
+        body.innerHTML = '<div style="padding:1.5rem;text-align:center;color:#6b7280">No ATC progress rows yet. Run Sync Progress first.</div>';
+        return;
+    }
+    body.innerHTML = '<table style="width:100%;border-collapse:collapse;font-size:.84rem"><thead><tr><th style="text-align:left;padding:.5rem;border-bottom:1.5px solid #e5e7eb">ATC</th><th style="padding:.5rem;border-bottom:1.5px solid #e5e7eb">Admissions</th><th style="padding:.5rem;border-bottom:1.5px solid #e5e7eb">Benefits Unlocked</th><th style="padding:.5rem;border-bottom:1.5px solid #e5e7eb"></th></tr></thead><tbody>' +
+        rows.map(b => `<tr>
+            <td style="padding:.55rem .5rem;border-bottom:1px solid #f1f5f9;font-weight:700">${escHtml(b.atc_name)}</td>
+            <td style="padding:.55rem .5rem;border-bottom:1px solid #f1f5f9;text-align:center">${parseInt(b.current_count||0,10)}</td>
+            <td style="padding:.55rem .5rem;border-bottom:1px solid #f1f5f9;text-align:center"><input type="number" min="0" id="ben_val_${b.id}" value="${parseInt(b.benefit_unlocked||0,10)}" style="width:74px;padding:.35rem .5rem;border:1.5px solid #e5e7eb;border-radius:8px;text-align:center"></td>
+            <td style="padding:.55rem .5rem;border-bottom:1px solid #f1f5f9;text-align:right"><button type="button" class="sc-btn-sm sc-btn-success" onclick="saveBenefit(${b.id})">Save</button></td>
+        </tr>`).join('') + '</tbody></table>';
+}
+
+async function saveBenefit(progressId) {
+    const val = document.getElementById('ben_val_' + progressId)?.value ?? '0';
+    const r = await (await fetch('', {method:'POST', body:scFd({action:'update_scheme_benefit', progress_id:progressId, benefit_unlocked:val})})).json();
+    toast(r.message, r.success ? 'success' : 'error');
+    if (r.success) setTimeout(()=>location.reload(), 600);
+}
+
 async function updateStatus(id, status) {
-    const fd = new FormData(); fd.append('action','update_status'); fd.append('id',id); fd.append('status',status);
-    const r = await (await fetch('', {method:'POST', body:fd})).json();
+    const r = await (await fetch('', {method:'POST', body:scFd({action:'update_status', id, status})})).json();
     toast(r.message, r.success?'success':'error');
     if (r.success) setTimeout(()=>location.reload(),700);
 }
 
 async function deleteScheme(id, name) {
     if (!confirm(`Delete scheme "${name}"? This cannot be undone.`)) return;
-    const fd = new FormData(); fd.append('action','delete_scheme'); fd.append('id',id);
-    const r = await (await fetch('', {method:'POST', body:fd})).json();
+    const r = await (await fetch('', {method:'POST', body:scFd({action:'delete_scheme', id})})).json();
     toast(r.message, r.success?'success':'error');
     if (r.success) setTimeout(()=>location.reload(),700);
 }
 
 async function syncProgress() {
-    const fd = new FormData(); fd.append('action','sync_progress');
     const btn = event.currentTarget; btn.disabled=true; btn.textContent='Syncing…';
-    const r = await (await fetch('', {method:'POST', body:fd})).json();
+    const r = await (await fetch('', {method:'POST', body:scFd({action:'sync_progress'})})).json();
     toast(r.message, r.success?'success':'error');
     btn.disabled=false; btn.innerHTML='↻ Sync Progress';
     if (r.success) setTimeout(()=>location.reload(),900);
