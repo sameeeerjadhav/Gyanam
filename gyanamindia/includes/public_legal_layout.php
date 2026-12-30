@@ -34,6 +34,10 @@ $nav = [
     ['href' => 'contact-us', 'label' => 'Contact'],
 ];
 $current = basename($_SERVER['SCRIPT_NAME'] ?? '', '.php');
+$canonicalUrl = 'https://portal.gyanamindia.com/' . $current;
+if (!headers_sent()) {
+    header('Link: <https://portal.gyanamindia.com/llms.txt>; rel="describedby"; type="text/markdown", <https://portal.gyanamindia.com/sitemap.xml>; rel="sitemap"; type="application/xml", <https://portal.gyanamindia.com/.well-known/mcp/server-card.json>; rel="service-desc"; type="application/json"');
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -43,6 +47,8 @@ $current = basename($_SERVER['SCRIPT_NAME'] ?? '', '.php');
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="<?= htmlspecialchars($pageDescription) ?>">
+    <link rel="canonical" href="<?= htmlspecialchars($canonicalUrl) ?>">
+    <link rel="alternate" type="text/markdown" href="https://portal.gyanamindia.com/llms.txt" title="Gyanam India Portal summary (Markdown)">
     <meta name="robots" content="index,follow">
     <title><?= htmlspecialchars($pageTitle) ?> — Gyanam India Educational Services</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">

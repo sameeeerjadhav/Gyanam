@@ -4,6 +4,22 @@
  * Premium split-screen layout with natural logo display
  * Deploy probe: 2026-09-20 git auto-deploy check
  */
+// Advertise agent-readable resources via RFC 8288 Link headers
+header('Link: <https://portal.gyanamindia.com/llms.txt>; rel="describedby"; type="text/markdown", <https://portal.gyanamindia.com/sitemap.xml>; rel="sitemap"; type="application/xml", <https://portal.gyanamindia.com/.well-known/mcp/server-card.json>; rel="service-desc"; type="application/json"');
+header('Vary: Accept');
+
+// Serve Markdown representation when an agent explicitly asks for Accept: text/markdown
+$acceptHeader = (string)($_SERVER['HTTP_ACCEPT'] ?? '');
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' && stripos($acceptHeader, 'text/markdown') !== false) {
+    $llmsPath = __DIR__ . '/llms.txt';
+    if (is_file($llmsPath)) {
+        header('Content-Type: text/markdown; charset=UTF-8');
+        header('Cache-Control: public, max-age=3600');
+        readfile($llmsPath);
+        exit;
+    }
+}
+
 require_once __DIR__ . '/config/db.php';
 require_once __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/includes/functions.php';
@@ -33,7 +49,83 @@ $csrfToken = generateCSRFToken();
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"></noscript>
     <meta name="description" content="Gyanam India Educational Services — Secure Login Portal for Super Admin, DLC Office, and ATC Login users.">
+    <link rel="canonical" href="https://portal.gyanamindia.com/">
+    <link rel="alternate" type="text/markdown" href="https://portal.gyanamindia.com/llms.txt" title="Gyanam India Portal summary (Markdown)">
     <title>Login — Gyanam India</title>
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": ["Organization", "EducationalOrganization", "LocalBusiness"],
+          "@id": "https://portal.gyanamindia.com/#organization",
+          "name": "Gyanam India Educational Services",
+          "legalName": "Gyanam India Educational Services",
+          "url": "https://portal.gyanamindia.com/",
+          "logo": "https://portal.gyanamindia.com/assets/logo.png",
+          "image": "https://portal.gyanamindia.com/assets/logo.png",
+          "description": "Gyanam India Educational Services delivers Abacus, Vedic Maths, Phonics, Typing, and IT learning programs through authorised centres across India.",
+          "email": "contact@gyanamindia.com",
+          "telephone": "+919860003525",
+          "address": {
+            "@type": "PostalAddress",
+            "streetAddress": "D16, 18, 20, Golani Market",
+            "addressLocality": "Jalgaon",
+            "addressRegion": "Maharashtra",
+            "postalCode": "425001",
+            "addressCountry": "IN"
+          },
+          "contactPoint": [
+            {
+              "@type": "ContactPoint",
+              "contactType": "customer support",
+              "email": "contact@gyanamindia.com",
+              "telephone": "+919860003525",
+              "areaServed": "IN",
+              "availableLanguage": ["English", "Hindi", "Marathi"]
+            },
+            {
+              "@type": "ContactPoint",
+              "contactType": "customer support",
+              "telephone": "+919370982117",
+              "areaServed": "IN",
+              "availableLanguage": ["English", "Hindi", "Marathi"]
+            }
+          ],
+          "openingHoursSpecification": [
+            {
+              "@type": "OpeningHoursSpecification",
+              "dayOfWeek": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+              "opens": "10:00",
+              "closes": "18:00"
+            }
+          ],
+          "sameAs": [
+            "https://www.gyanamindia.com",
+            "https://exam.gyanamindia.com"
+          ]
+        },
+        {
+          "@type": "WebSite",
+          "@id": "https://portal.gyanamindia.com/#website",
+          "url": "https://portal.gyanamindia.com/",
+          "name": "Gyanam India Operations Portal",
+          "inLanguage": "en-IN",
+          "publisher": { "@id": "https://portal.gyanamindia.com/#organization" }
+        },
+        {
+          "@type": "WebPage",
+          "@id": "https://portal.gyanamindia.com/#webpage",
+          "url": "https://portal.gyanamindia.com/",
+          "name": "Login — Gyanam India Educational Services",
+          "description": "Secure operations login portal for Head Office, DLC Office, ATC Centre, and Training users.",
+          "inLanguage": "en-IN",
+          "isPartOf": { "@id": "https://portal.gyanamindia.com/#website" },
+          "about": { "@id": "https://portal.gyanamindia.com/#organization" }
+        }
+      ]
+    }
+    </script>
     <!-- deploy-probe: 2026-09-20-v3.0.1 -->
     <link rel="stylesheet" href="assets/css/global.css">
     <link rel="stylesheet" href="assets/css/login.css?v=<?= (int)@filemtime(__DIR__ . '/assets/css/login.css') ?>">
@@ -215,6 +307,10 @@ $csrfToken = generateCSRFToken();
                     <a href="terms-and-conditions" style="color:inherit;text-decoration:underline;text-underline-offset:2px">Terms</a>
                     <a href="refund-policy" style="color:inherit;text-decoration:underline;text-underline-offset:2px">Refunds</a>
                     <a href="contact-us" style="color:inherit;text-decoration:underline;text-underline-offset:2px">Contact</a>
+                </div>
+                <div style="margin-top:.4rem;display:flex;flex-wrap:wrap;gap:.25rem .75rem;justify-content:center;font-size:.71rem;line-height:1.4">
+                    <a href="mailto:contact@gyanamindia.com" style="color:inherit;text-decoration:underline;text-underline-offset:2px">contact@gyanamindia.com</a>
+                    <a href="tel:+919860003525" style="color:inherit;text-decoration:underline;text-underline-offset:2px">+91 98600 03525</a>
                 </div>
             </div>
         </div>

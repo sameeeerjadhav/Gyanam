@@ -155,4 +155,53 @@ document.addEventListener('DOMContentLoaded', () => {
             input.parentElement.classList.remove('focused');
         });
     });
+
+    /* ---- WebMCP read-only tools for in-browser AI agents ---- */
+    if (typeof navigator !== 'undefined' && navigator.modelContext && typeof navigator.modelContext.registerTool === 'function') {
+        try {
+            navigator.modelContext.registerTool({
+                name: 'get_portal_info',
+                description: 'Returns public organisation details, contact email, phone numbers, address, and business hours for Gyanam India Educational Services.',
+                inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+                execute: async () => ({
+                    content: [{
+                        type: 'text',
+                        text: JSON.stringify({
+                            name: 'Gyanam India Educational Services',
+                            portalUrl: 'https://portal.gyanamindia.com',
+                            websiteUrl: 'https://www.gyanamindia.com',
+                            examPortalUrl: 'https://exam.gyanamindia.com',
+                            programs: ['Abacus', 'Vedic Maths', 'Phonics', 'Typing', 'IT Learning'],
+                            address: 'D16, 18, 20, Golani Market, Jalgaon, Maharashtra 425001, India',
+                            email: 'contact@gyanamindia.com',
+                            telephone: ['+919860003525', '+919370982117'],
+                            businessHours: 'Monday to Saturday, 10:00 AM - 6:00 PM IST (excluding public holidays)',
+                        }),
+                    }],
+                }),
+            });
+
+            navigator.modelContext.registerTool({
+                name: 'list_public_pages',
+                description: 'Lists public informational, pricing, contact, and policy URLs on portal.gyanamindia.com.',
+                inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+                execute: async () => ({
+                    content: [{
+                        type: 'text',
+                        text: JSON.stringify([
+                            { title: 'Portal Login', url: 'https://portal.gyanamindia.com/' },
+                            { title: 'About Us', url: 'https://portal.gyanamindia.com/about-us' },
+                            { title: 'Pricing Details', url: 'https://portal.gyanamindia.com/pricing' },
+                            { title: 'Contact Us', url: 'https://portal.gyanamindia.com/contact-us' },
+                            { title: 'Privacy Policy', url: 'https://portal.gyanamindia.com/privacy-policy' },
+                            { title: 'Terms and Conditions', url: 'https://portal.gyanamindia.com/terms-and-conditions' },
+                            { title: 'Cancellation and Refund Policy', url: 'https://portal.gyanamindia.com/refund-policy' },
+                        ]),
+                    }],
+                }),
+            });
+        } catch (err) {
+            // Silently ignore if browser implementation rejects registration
+        }
+    }
 });

@@ -1,0 +1,33 @@
+# Gyanam India Educational Services — Operations Portal
+
+> Official operations, centre management, admissions, fees/share payments, and certificate verification portal for Gyanam India Educational Services (Head Office, DLC offices, and authorised ATC centres).
+
+Gyanam India Educational Services delivers brain-development and skill programs including Abacus, Vedic Maths, Phonics, Typing, and IT learning through authorised centres across India. This portal (`https://portal.gyanamindia.com`) is used by authorised logged-in staff and centres; there is no open public shopping cart.
+
+## Key Pages
+
+- [Portal Login](https://portal.gyanamindia.com/): Secure login for Head Office, DLC Office, ATC Centre, and Training users.
+- [About Us](https://portal.gyanamindia.com/about-us): Organisation overview, programs, and Head Office details.
+- [Pricing Details](https://portal.gyanamindia.com/pricing): How student course fees and Head Office / DLC share payments work via Razorpay.
+- [Contact Us](https://portal.gyanamindia.com/contact-us): Head Office address, phone numbers, official email, payment support, and business hours.
+- [Privacy Policy](https://portal.gyanamindia.com/privacy-policy): Privacy practices for portal users.
+- [Terms and Conditions](https://portal.gyanamindia.com/terms-and-conditions): Terms governing portal use.
+- [Cancellation and Refund Policy](https://portal.gyanamindia.com/refund-policy): Refund rules for online portal share payments.
+
+## Related Official Sites
+
+- [Public Marketing Website](https://www.gyanamindia.com)
+- [Online Exam Portal](https://exam.gyanamindia.com)
+
+## Machine-Readable Resources
+
+- [Sitemap](https://portal.gyanamindia.com/sitemap.xml)
+- [MCP Server Card](https://portal.gyanamindia.com/.well-known/mcp/server-card.json)
+
+## Contact
+
+- Organisation: Gyanam India Educational Services
+- Address: D16, 18, 20, Golani Market, Jalgaon, Maharashtra 425001, India
+- Email: contact@gyanamindia.com
+- Phone: +91 98600 03525 / +91 93709 82117
+- Business Hours: Monday to Saturday, 10:00 AM – 6:00 PM IST (excluding public holidays)

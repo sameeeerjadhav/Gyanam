@@ -1,0 +1,33 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+  "serverInfo": {
+    "name": "gyanam-india-portal",
+    "version": "1.0.0",
+    "title": "Gyanam India Educational Services — Public Portal Info"
+  },
+  "description": "Read-only public information server for Gyanam India Educational Services (portal.gyanamindia.com): organisation details, contact info, business hours, and public page directory.",
+  "endpoint": "https://portal.gyanamindia.com/mcp",
+  "transport": {
+    "type": "streamable-http",
+    "url": "https://portal.gyanamindia.com/mcp"
+  },
+  "capabilities": {
+    "tools": {
+      "listChanged": false
+    }
+  },
+  "tools": [
+    {
+      "name": "get_portal_info",
+      "description": "Returns public organisation details, address, email, phone numbers, and business hours for Gyanam India Educational Services."
+    },
+    {
+      "name": "list_public_pages",
+      "description": "Returns the directory of public informational, pricing, contact, and policy URLs on portal.gyanamindia.com."
+    }
+  ],
+  "authentication": {
+    "required": false
+  },
+  "documentationUrl": "https://portal.gyanamindia.com/llms.txt"
+}
