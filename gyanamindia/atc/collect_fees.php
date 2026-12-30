@@ -22,6 +22,78 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     header('Content-Type: application/json');
     requireValidCsrf('json');
 
+    if ($_POST['action'] === 'update_discount') {
+        try {
+            $studentId = intval($_POST['student_id'] ?? 0);
+            $rawDiscount = trim((string)($_POST['discount_amount'] ?? ''));
+            $discountReason = trim((string)($_POST['discount_reason'] ?? ''));
+            if (mb_strlen($discountReason) > 255) {
+                $discountReason = mb_substr($discountReason, 0, 255);
+            }
+            if (!$studentId || $rawDiscount === '' || !is_numeric($rawDiscount)) {
+                echo json_encode(['success' => false, 'message' => 'Enter a valid discount amount.']);
+                exit;
+            }
+            $rowSt = $pdo->prepare("SELECT course_fees, fees_paid, discount_amount FROM admissions WHERE id = ? AND atc_id = ?");
+            $rowSt->execute([$studentId, $atcId]);
+            $row = $rowSt->fetch(PDO::FETCH_ASSOC);
+            if (!$row) {
+                echo json_encode(['success' => false, 'message' => 'Student not found.']);
+                exit;
+            }
+            $sumSt = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM fee_payments WHERE admission_id = ?");
+            $sumSt->execute([$studentId]);
+            $paidActual = max((float)($row['fees_paid'] ?? 0), (float)$sumSt->fetchColumn());
+            $courseFeesVal = (float)($row['course_fees'] ?? 0);
+            $discountVal = round((float)$rawDiscount, 2);
+            $newNet = round(max(0, $courseFeesVal - $discountVal), 2);
+            if ($discountVal < 0) {
+                echo json_encode(['success' => false, 'message' => 'Discount cannot be negative.']);
+                exit;
+            }
+            if ($discountVal > $courseFeesVal) {
+                echo json_encode(['success' => false, 'message' => 'Discount cannot exceed course fees of ₹' . number_format($courseFeesVal, 0) . '.']);
+                exit;
+            }
+            if ($newNet < $paidActual) {
+                echo json_encode(['success' => false, 'message' => 'Discount cannot reduce net payable below already-paid amount of ₹' . number_format($paidActual, 0) . '.']);
+                exit;
+            }
+            $newPending = round(max(0, $newNet - $paidActual), 2);
+            $upd = $pdo->prepare("
+                UPDATE admissions
+                SET discount_amount = ?, discount_reason = ?, net_payable = ?, fees_total = ?, fees_pending = ?
+                WHERE id = ? AND atc_id = ?
+            ");
+            $upd->execute([
+                $discountVal,
+                $discountReason !== '' ? $discountReason : null,
+                $newNet,
+                $newNet,
+                $newPending,
+                $studentId,
+                $atcId,
+            ]);
+            try {
+                $oldDisc = (float)($row['discount_amount'] ?? 0);
+                $remSt = $pdo->prepare("INSERT INTO student_remarks (admission_id, atc_id, remark_type, remark_text, created_by) VALUES (?, ?, 'Fee Update', ?, ?)");
+                $remText = 'Discount updated from Rs. ' . number_format($oldDisc, 2) . ' to Rs. ' . number_format($discountVal, 2) . ($discountReason !== '' ? ' (' . $discountReason . ')' : '');
+                $remSt->execute([$studentId, $atcId, $remText, $_SESSION['user_id'] ?? null]);
+            } catch (Exception $e) {}
+
+            echo json_encode([
+                'success' => true,
+                'message' => 'Discount updated! New balance due: ₹' . number_format($newPending, 0),
+                'discount_amount' => $discountVal,
+                'net_payable' => $newNet,
+                'fees_pending' => $newPending,
+            ]);
+        } catch (Exception $e) {
+            echo json_encode(['success' => false, 'message' => 'Database error: ' . $e->getMessage()]);
+        }
+        exit;
+    }
+
     if ($_POST['action'] === 'record_payment') {
         try {
             $studentId   = intval($_POST['student_id'] ?? 0);
@@ -400,7 +472,10 @@ function e($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); }
                 <div class="cf-card-value purple">₹<?= number_format($courseFees, 0) ?></div>
             </div>
             <div class="cf-card discount">
-                <div class="cf-card-label">Discount</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.4rem;">
+                    <div class="cf-card-label" style="margin-bottom:0;">Discount</div>
+                    <button type="button" onclick="toggleCfDiscount()" style="padding:.18rem .55rem;border-radius:6px;border:1px solid #fcd34d;background:#fffbeb;color:#b45309;font-size:.66rem;font-weight:800;cursor:pointer;font-family:inherit;">Edit</button>
+                </div>
                 <div class="cf-card-value orange">₹<?= number_format($discount, 0) ?></div>
             </div>
             <div class="cf-card paid">
@@ -411,6 +486,26 @@ function e($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); }
                 <div class="cf-card-label">Balance Due</div>
                 <div class="cf-card-value red">₹<?= number_format($balance, 0) ?></div>
             </div>
+        </div>
+
+        <!-- Inline Discount Editor (toggled by Edit on Discount card) -->
+        <?php $cfMaxDiscount = max(0, $courseFees - $feesPaid); ?>
+        <div id="cfDiscountPanel" style="display:none;margin-bottom:1.5rem;padding:1.1rem 1.25rem;border-radius:14px;border:1.5px solid #fde68a;background:#fffbeb;">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:.85rem;align-items:end;">
+                <div class="cf-field">
+                    <label class="cf-label" for="cfDiscountInput">Discount (₹) · max ₹<?= number_format($cfMaxDiscount, 0) ?></label>
+                    <input type="number" class="cf-input" id="cfDiscountInput" min="0" max="<?= $cfMaxDiscount ?>" step="1" value="<?= (float)$discount ?>" oninput="updateCfDiscountPreview()">
+                </div>
+                <div class="cf-field">
+                    <label class="cf-label" for="cfDiscountReason">Discount Reason (Optional)</label>
+                    <input type="text" class="cf-input" id="cfDiscountReason" maxlength="255" placeholder="e.g. Referral, sibling, scholarship…" value="<?= e($stu['discount_reason'] ?? '') ?>">
+                </div>
+                <div style="display:flex;gap:.5rem;justify-content:flex-end;">
+                    <button type="button" onclick="toggleCfDiscount(false)" style="height:44px;padding:0 1rem;border-radius:10px;border:1.5px solid #e2e8f0;background:#fff;color:#475569;font-weight:700;font-size:.84rem;cursor:pointer;font-family:inherit;">Cancel</button>
+                    <button type="button" id="cfSaveDiscountBtn" onclick="saveCfDiscount()" style="height:44px;padding:0 1.2rem;border-radius:10px;border:none;background:#d97706;color:#fff;font-weight:700;font-size:.84rem;cursor:pointer;font-family:inherit;">Save Discount</button>
+                </div>
+            </div>
+            <div id="cfDiscountPreview" style="margin-top:.65rem;font-size:.8rem;font-weight:600;color:#92400e;"></div>
         </div>
 
         <!-- Progress Bar -->
@@ -554,6 +649,9 @@ function e($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); }
 <script src="../assets/js/dashboard.js"></script>
 <script>
 const MAX_BALANCE = <?= $balance ?>;
+const CF_COURSE_FEES = <?= json_encode((float)$courseFees) ?>;
+const CF_FEES_PAID   = <?= json_encode((float)$feesPaid) ?>;
+const CF_STUDENT_ID  = <?= (int)$stuId ?>;
 const _atcName    = <?= json_encode($atcDisplayName) ?>;
 const _stuName    = <?= json_encode($fullName) ?>;
 const _stuMobile  = <?= json_encode($stu['mobile'] ?? '') ?>;
@@ -663,6 +761,72 @@ function sendPaymentThankYou(mobile, studentName, amountPaid, course, newBalance
     const waPhone = phone.length === 10 ? '91' + phone : phone;
     const msg = `Dear Student, *${studentName}*, thank you for the payment of *Rs.${amountPaid}* for course *${course}*. Your balance amount is *Rs.${newBalance}*\n\nBest Regards,\n*${_atcName}*`;
     window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_blank');
+}
+
+function toggleCfDiscount(forceOpen) {
+    const panel = document.getElementById('cfDiscountPanel');
+    if (!panel) return;
+    const open = (typeof forceOpen === 'boolean') ? forceOpen : (panel.style.display === 'none' || panel.style.display === '');
+    panel.style.display = open ? 'block' : 'none';
+    if (open) {
+        updateCfDiscountPreview();
+        document.getElementById('cfDiscountInput')?.focus();
+    }
+}
+
+function updateCfDiscountPreview() {
+    const inp = document.getElementById('cfDiscountInput');
+    const out = document.getElementById('cfDiscountPreview');
+    if (!inp || !out) return;
+    const disc = Math.max(0, parseFloat(inp.value) || 0);
+    const maxDisc = Math.max(0, CF_COURSE_FEES - CF_FEES_PAID);
+    if (disc > maxDisc) {
+        out.style.color = '#b91c1c';
+        out.textContent = 'Discount cannot exceed ₹' + maxDisc.toLocaleString('en-IN') + ' (already paid: ₹' + CF_FEES_PAID.toLocaleString('en-IN') + ').';
+        return;
+    }
+    const newNet = Math.max(0, CF_COURSE_FEES - disc);
+    const newBal = Math.max(0, newNet - CF_FEES_PAID);
+    out.style.color = '#92400e';
+    out.textContent = 'New Net Payable: ₹' + newNet.toLocaleString('en-IN') + ' · New Balance Due: ₹' + newBal.toLocaleString('en-IN');
+}
+
+function saveCfDiscount() {
+    const inp = document.getElementById('cfDiscountInput');
+    const reasonInp = document.getElementById('cfDiscountReason');
+    const btn = document.getElementById('cfSaveDiscountBtn');
+    const raw = (inp?.value ?? '').trim();
+    const disc = parseFloat(raw);
+    if (raw === '' || Number.isNaN(disc) || disc < 0) {
+        showToast('Enter a valid non-negative discount amount.', 'error');
+        return;
+    }
+    if (disc > Math.max(0, CF_COURSE_FEES - CF_FEES_PAID)) {
+        showToast('Discount cannot reduce net payable below already-paid fees.', 'error');
+        return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+    const fd = (typeof portalFormData === 'function') ? portalFormData() : new FormData();
+    if (typeof gyanamAppendCsrf === 'function') gyanamAppendCsrf(fd);
+    fd.append('action', 'update_discount');
+    fd.append('student_id', String(CF_STUDENT_ID));
+    fd.append('discount_amount', String(disc));
+    fd.append('discount_reason', (reasonInp?.value ?? '').trim());
+    fetch('', { method: 'POST', body: fd })
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) {
+            showToast(data.message || 'Discount updated!');
+            setTimeout(() => location.reload(), 900);
+        } else {
+            showToast(data.message || 'Failed to update discount.', 'error');
+            if (btn) { btn.disabled = false; btn.textContent = 'Save Discount'; }
+        }
+    })
+    .catch(err => {
+        showToast('Error: ' + (err.message || 'Network error'), 'error');
+        if (btn) { btn.disabled = false; btn.textContent = 'Save Discount'; }
+    });
 }
 </script>
 <style>@keyframes spin{to{transform:rotate(360deg)}}</style>

@@ -19,6 +19,76 @@ $pdo   = getDBConnection();
 $atcId = $_SESSION['atc_id'] ?? null;
 $admId = intval($_GET['admission_id'] ?? 0);
 
+// ── Discount update handler (POST + PRG) ─────────────────────────────────
+$discountMsg = (string)($_SESSION['va_discount_ok'] ?? '');
+$discountErr = (string)($_SESSION['va_discount_err'] ?? '');
+unset($_SESSION['va_discount_ok'], $_SESSION['va_discount_err']);
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'update_discount' && $admId > 0 && $atcId) {
+    if (!requireValidCsrf('bool')) {
+        $_SESSION['va_discount_err'] = 'Invalid or expired security token. Please refresh and try again.';
+    } else {
+        try {
+            $rawDiscount = trim((string)($_POST['discount_amount'] ?? ''));
+            $discountReason = trim((string)($_POST['discount_reason'] ?? ''));
+            if (mb_strlen($discountReason) > 255) {
+                $discountReason = mb_substr($discountReason, 0, 255);
+            }
+            $rowSt = $pdo->prepare("SELECT course_fees, fees_paid, net_payable, discount_amount FROM admissions WHERE id = ? AND atc_id = ?");
+            $rowSt->execute([$admId, $atcId]);
+            $admRow = $rowSt->fetch(PDO::FETCH_ASSOC);
+            $sumSt = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM fee_payments WHERE admission_id = ?");
+            $sumSt->execute([$admId]);
+            $paidSum = (float)$sumSt->fetchColumn();
+
+            if (!$admRow) {
+                $_SESSION['va_discount_err'] = 'Admission record not found.';
+            } elseif ($rawDiscount === '' || !is_numeric($rawDiscount)) {
+                $_SESSION['va_discount_err'] = 'Enter a valid discount amount.';
+            } else {
+                $courseFeesVal = (float)($admRow['course_fees'] ?? 0);
+                $discountVal   = round((float)$rawDiscount, 2);
+                $paidActual    = max((float)($admRow['fees_paid'] ?? 0), $paidSum);
+                $newNet        = round(max(0, $courseFeesVal - $discountVal), 2);
+                if ($discountVal < 0) {
+                    $_SESSION['va_discount_err'] = 'Discount cannot be negative.';
+                } elseif ($discountVal > $courseFeesVal) {
+                    $_SESSION['va_discount_err'] = 'Discount cannot exceed course fees of ₹' . number_format($courseFeesVal, 0) . '.';
+                } elseif ($newNet < $paidActual) {
+                    $_SESSION['va_discount_err'] = 'Discount cannot reduce net payable below already-paid amount of ₹' . number_format($paidActual, 0) . '.';
+                } else {
+                    $newPending = round(max(0, $newNet - $paidActual), 2);
+                    $upd = $pdo->prepare("
+                        UPDATE admissions
+                        SET discount_amount = ?, discount_reason = ?, net_payable = ?, fees_total = ?, fees_pending = ?
+                        WHERE id = ? AND atc_id = ?
+                    ");
+                    $upd->execute([
+                        $discountVal,
+                        $discountReason !== '' ? $discountReason : null,
+                        $newNet,
+                        $newNet,
+                        $newPending,
+                        $admId,
+                        $atcId,
+                    ]);
+                    try {
+                        $oldDisc = (float)($admRow['discount_amount'] ?? 0);
+                        $remSt = $pdo->prepare("INSERT INTO student_remarks (admission_id, atc_id, remark_type, remark_text, created_by) VALUES (?, ?, 'Fee Update', ?, ?)");
+                        $remText = 'Discount updated from Rs. ' . number_format($oldDisc, 2) . ' to Rs. ' . number_format($discountVal, 2) . ($discountReason !== '' ? ' (' . $discountReason . ')' : '');
+                        $remSt->execute([$admId, $atcId, $remText, $_SESSION['user_id'] ?? null]);
+                    } catch (Exception $e) {}
+                    $_SESSION['va_discount_ok'] = 'Discount updated. New Net Payable: ₹' . number_format($newNet, 0) . ' · Pending: ₹' . number_format($newPending, 0) . '.';
+                }
+            }
+        } catch (Exception $e) {
+            $_SESSION['va_discount_err'] = 'Could not update discount: ' . $e->getMessage();
+        }
+    }
+    header('Location: view_admission_page?admission_id=' . $admId);
+    exit;
+}
+
 // ── Photo upload handler ──────────────────────────────────────────────────
 $photoUploadMsg = '';
 $photoUploadErr = '';
@@ -308,6 +378,12 @@ try {
         <?php if ($photoUploadErr): ?>
         <div class="alert-error">⚠️ <?= e($photoUploadErr) ?></div>
         <?php endif; ?>
+        <?php if ($discountMsg !== ''): ?>
+        <div class="alert-success"><?= e($discountMsg) ?></div>
+        <?php endif; ?>
+        <?php if ($discountErr !== ''): ?>
+        <div class="alert-error"><?= e($discountErr) ?></div>
+        <?php endif; ?>
 
         <!-- Top bar -->
         <div class="cvt-page-topbar">
@@ -442,19 +518,52 @@ try {
             <div class="conv-section-header">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
                 Course &amp; Fee Details
+                <button type="button" id="btnToggleDiscount" onclick="toggleDiscountEdit()" style="margin-left:auto;display:inline-flex;align-items:center;gap:.35rem;padding:.35rem .8rem;border-radius:8px;border:1.5px solid #c7d2fe;background:#eef2ff;color:#3730a3;font-size:.76rem;font-weight:700;cursor:pointer;font-family:inherit;">
+                    Edit Discount
+                </button>
             </div>
             <div class="conv-section-body">
+                <?php
+                $vaCourseFees = floatval($admission['course_fees'] ?? 0);
+                $vaDiscount   = floatval($admission['discount_amount'] ?? 0);
+                $vaPaidActual = max(floatval($admission['fees_paid'] ?? 0), $totalPaid);
+                $vaMaxDisc    = max(0, $vaCourseFees - $vaPaidActual);
+                ?>
+                <form method="POST" action="view_admission_page?admission_id=<?= $admId ?>" id="vaDiscountForm" style="display:none;margin-bottom:1.15rem;padding:1rem 1.15rem;border-radius:12px;border:1.5px solid #fde68a;background:#fffbeb;">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="update_discount">
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:.85rem;align-items:end;">
+                        <div class="conv-field">
+                            <label for="vaDiscountInput">Discount (₹) · max ₹<?= number_format($vaMaxDisc, 0) ?></label>
+                            <input type="number" name="discount_amount" id="vaDiscountInput" min="0" max="<?= $vaMaxDisc ?>" step="1" required
+                                   value="<?= (float)$vaDiscount ?>"
+                                   style="width:100%;height:40px;padding:0 .8rem;border:1.5px solid #fcd34d;border-radius:8px;font-family:inherit;font-size:.9rem;font-weight:700;color:#0f172a;background:#fff;box-sizing:border-box;"
+                                   oninput="updateVaDiscountPreview()">
+                        </div>
+                        <div class="conv-field">
+                            <label for="vaDiscountReason">Discount Reason (Optional)</label>
+                            <input type="text" name="discount_reason" id="vaDiscountReason" maxlength="255" placeholder="e.g. Referral, sibling, scholarship…"
+                                   value="<?= e($admission['discount_reason'] ?? '') ?>"
+                                   style="width:100%;height:40px;padding:0 .8rem;border:1.5px solid #e2e8f0;border-radius:8px;font-family:inherit;font-size:.88rem;color:#0f172a;background:#fff;box-sizing:border-box;">
+                        </div>
+                        <div style="display:flex;gap:.5rem;align-items:center;justify-content:flex-end;">
+                            <button type="button" onclick="toggleDiscountEdit(false)" style="height:40px;padding:0 1rem;border-radius:8px;border:1.5px solid #e2e8f0;background:#fff;color:#475569;font-weight:700;font-size:.82rem;cursor:pointer;font-family:inherit;">Cancel</button>
+                            <button type="submit" style="height:40px;padding:0 1.2rem;border-radius:8px;border:none;background:#d97706;color:#fff;font-weight:700;font-size:.82rem;cursor:pointer;font-family:inherit;">Save Discount</button>
+                        </div>
+                    </div>
+                    <div id="vaDiscountPreview" style="margin-top:.65rem;font-size:.8rem;font-weight:600;color:#92400e;"></div>
+                </form>
                 <div class="conv-grid">
                     <?php
                     field('Course',          $admission['course']);
                     field('Admission Date',  !empty($admission['admission_date']) ? date('d M Y', strtotime($admission['admission_date'])) : '');
                     field('Installments',    $admission['installments'] ?? 1);
                     field('T-Shirt Size',    $admission['uniform_size'] ?? '');
-                    field('Course Fees (₹)', '₹ ' . number_format(floatval($admission['course_fees'] ?? 0), 0), 'amount');
-                    field('Discount (₹)',    '₹ ' . number_format(floatval($admission['discount_amount'] ?? 0), 0));
+                    field('Course Fees (₹)', '₹ ' . number_format($vaCourseFees, 0), 'amount');
+                    field('Discount (₹)',    '₹ ' . number_format($vaDiscount, 0));
                     field('Discount Reason', $admission['discount_reason'] ?? '');
                     field('Net Payable (₹)', '₹ ' . number_format(floatval($admission['net_payable'] ?? 0), 0), 'amount');
-                    field('Fees Pending (₹)','₹ ' . number_format(floatval($admission['fees_pending'] ?? 0), 0));
+                    field('Fees Pending (₹)','₹ ' . number_format($feesPending, 0));
                     ?>
                 </div>
             </div>
@@ -724,6 +833,37 @@ if (photoInput) {
         photoFilename.style.display = 'block';
         photoSaveBtn.style.display = 'inline-flex';
     });
+}
+
+const VA_COURSE_FEES = <?= json_encode((float)($admission['course_fees'] ?? 0)) ?>;
+const VA_PAID_ACTUAL = <?= json_encode((float)max(floatval($admission['fees_paid'] ?? 0), $totalPaid)) ?>;
+function toggleDiscountEdit(forceOpen) {
+    const form = document.getElementById('vaDiscountForm');
+    if (!form) return;
+    const isHidden = form.style.display === 'none' || form.style.display === '';
+    const open = (typeof forceOpen === 'boolean') ? forceOpen : isHidden;
+    form.style.display = open ? 'block' : 'none';
+    if (open) {
+        updateVaDiscountPreview();
+        const inp = document.getElementById('vaDiscountInput');
+        if (inp) inp.focus();
+    }
+}
+function updateVaDiscountPreview() {
+    const inp = document.getElementById('vaDiscountInput');
+    const out = document.getElementById('vaDiscountPreview');
+    if (!inp || !out) return;
+    const disc = Math.max(0, parseFloat(inp.value) || 0);
+    const maxDisc = Math.max(0, VA_COURSE_FEES - VA_PAID_ACTUAL);
+    if (disc > maxDisc) {
+        out.textContent = 'Discount cannot exceed ₹' + maxDisc.toLocaleString('en-IN') + ' (already paid: ₹' + VA_PAID_ACTUAL.toLocaleString('en-IN') + ').';
+        out.style.color = '#b91c1c';
+        return;
+    }
+    const newNet = Math.max(0, VA_COURSE_FEES - disc);
+    const newPending = Math.max(0, newNet - VA_PAID_ACTUAL);
+    out.style.color = '#92400e';
+    out.textContent = 'New Net Payable: ₹' + newNet.toLocaleString('en-IN') + ' · New Balance Due: ₹' + newPending.toLocaleString('en-IN');
 }
 </script>
 </body>
