@@ -36,6 +36,7 @@ try {
 // ── AJAX handlers ─────────────────────────────────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     header('Content-Type: application/json');
+    requireValidCsrf('json');
     try {
         switch ($_POST['action']) {
 
@@ -140,6 +141,120 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $pdo->prepare("DELETE FROM inventory_items WHERE id = ?")->execute([$id]);
                 echo json_encode(['success'=>true,'message'=>'Item deleted']);
                 exit;
+
+            case 'toggle_item_status':
+                $id = intval($_POST['id'] ?? 0);
+                $st = $pdo->prepare("SELECT status FROM inventory_items WHERE id = ?");
+                $st->execute([$id]);
+                $curStatus = $st->fetchColumn();
+                if ($curStatus === false) { echo json_encode(['success'=>false,'message'=>'Item not found']); exit; }
+                $nextStatus = ($curStatus === 'Active') ? 'Inactive' : 'Active';
+                $pdo->prepare("UPDATE inventory_items SET status = ? WHERE id = ?")->execute([$nextStatus, $id]);
+                echo json_encode(['success'=>true,'message'=>"Item marked {$nextStatus}",'status'=>$nextStatus]);
+                exit;
+
+            case 'rename_category':
+                $cid = intval($_POST['id'] ?? 0);
+                $newName = trim((string)($_POST['name'] ?? ''));
+                if (!$cid || $newName === '') { echo json_encode(['success'=>false,'message'=>'Valid category and new name required']); exit; }
+                if (mb_strlen($newName) > 100) { echo json_encode(['success'=>false,'message'=>'Category name too long']); exit; }
+                $pdo->beginTransaction();
+                $oldSt = $pdo->prepare("SELECT name FROM inventory_categories WHERE id = ? FOR UPDATE");
+                $oldSt->execute([$cid]);
+                $oldName = $oldSt->fetchColumn();
+                if ($oldName === false) { $pdo->rollBack(); echo json_encode(['success'=>false,'message'=>'Category not found']); exit; }
+                if ($oldName !== $newName) {
+                    $dup = $pdo->prepare("SELECT id FROM inventory_categories WHERE name = ? AND id <> ?");
+                    $dup->execute([$newName, $cid]);
+                    if ($dup->fetch()) { $pdo->rollBack(); echo json_encode(['success'=>false,'message'=>'Another category already has this name']); exit; }
+                    $pdo->prepare("UPDATE inventory_categories SET name = ? WHERE id = ?")->execute([$newName, $cid]);
+                    $pdo->prepare("UPDATE inventory_items SET category = ? WHERE category = ?")->execute([$newName, $oldName]);
+                }
+                $pdo->commit();
+                echo json_encode(['success'=>true,'message'=>'Category renamed']);
+                exit;
+
+            case 'delete_category':
+                $cid = intval($_POST['id'] ?? 0);
+                if (!$cid) { echo json_encode(['success'=>false,'message'=>'Category ID required']); exit; }
+                $st = $pdo->prepare("SELECT name FROM inventory_categories WHERE id = ?");
+                $st->execute([$cid]);
+                $cName = $st->fetchColumn();
+                if ($cName === false) { echo json_encode(['success'=>false,'message'=>'Category not found']); exit; }
+                $cntSt = $pdo->prepare("SELECT COUNT(*) FROM inventory_items WHERE category = ?");
+                $cntSt->execute([$cName]);
+                $used = (int)$cntSt->fetchColumn();
+                if ($used > 0) {
+                    echo json_encode(['success'=>false,'message'=>"Cannot delete \"{$cName}\" — {$used} item(s) still use this category. Move or delete them first."]);
+                    exit;
+                }
+                $pdo->prepare("DELETE FROM inventory_categories WHERE id = ?")->execute([$cid]);
+                echo json_encode(['success'=>true,'message'=>'Category deleted']);
+                exit;
+
+            case 'edit_transaction':
+                $txId         = intval($_POST['id'] ?? 0);
+                $rateRaw      = trim((string)($_POST['rate_per_item'] ?? ''));
+                $rate         = ($rateRaw !== '') ? max(0, (float)$rateRaw) : null;
+                $supplier     = trim((string)($_POST['supplier'] ?? ''));
+                $ref          = trim((string)($_POST['reference_no'] ?? ''));
+                $purchaseDate = trim((string)($_POST['purchase_date'] ?? ''));
+                $notes        = trim((string)($_POST['notes'] ?? ''));
+                if (!$txId) { echo json_encode(['success'=>false,'message'=>'Transaction ID required']); exit; }
+                if ($purchaseDate !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $purchaseDate)) {
+                    echo json_encode(['success'=>false,'message'=>'Invalid purchase date']); exit;
+                }
+                $tSt = $pdo->prepare("SELECT quantity FROM inventory_transactions WHERE id = ?");
+                $tSt->execute([$txId]);
+                $qty = $tSt->fetchColumn();
+                if ($qty === false) { echo json_encode(['success'=>false,'message'=>'Transaction not found']); exit; }
+                $totalAmt = ($rate !== null && $rate > 0) ? round($rate * abs((int)$qty), 2) : null;
+                $pdo->prepare("
+                    UPDATE inventory_transactions
+                    SET rate_per_item = ?, total_amount = ?, supplier = ?, reference_no = ?, purchase_date = ?, notes = ?
+                    WHERE id = ?
+                ")->execute([$rate, $totalAmt, $supplier !== '' ? $supplier : null, $ref !== '' ? $ref : null, $purchaseDate !== '' ? $purchaseDate : null, $notes !== '' ? $notes : null, $txId]);
+                echo json_encode(['success'=>true,'message'=>'Transaction updated']);
+                exit;
+
+            case 'delete_transaction':
+                $txId = intval($_POST['id'] ?? 0);
+                if (!$txId) { echo json_encode(['success'=>false,'message'=>'Transaction ID required']); exit; }
+                $pdo->beginTransaction();
+                $tSt = $pdo->prepare("SELECT * FROM inventory_transactions WHERE id = ? FOR UPDATE");
+                $tSt->execute([$txId]);
+                $tx = $tSt->fetch(PDO::FETCH_ASSOC);
+                if (!$tx) { $pdo->rollBack(); echo json_encode(['success'=>false,'message'=>'Transaction not found']); exit; }
+                if (strcasecmp((string)($tx['type'] ?? ''), 'Dispatch') === 0 || !empty($tx['dispatch_id'])) {
+                    $pdo->rollBack();
+                    echo json_encode(['success'=>false,'message'=>'Dispatch transactions cannot be deleted here. Cancel the dispatch from Materials Dispatch instead.']);
+                    exit;
+                }
+                $itemId = (int)$tx['item_id'];
+                $txQty  = (int)$tx['quantity'];
+                $curSt  = $pdo->prepare("SELECT current_stock FROM inventory_items WHERE id = ? FOR UPDATE");
+                $curSt->execute([$itemId]);
+                $curStock = (int)$curSt->fetchColumn();
+                $newStock = $curStock - $txQty;
+                if ($newStock < 0) {
+                    $pdo->rollBack();
+                    echo json_encode(['success'=>false,'message'=>"Cannot reverse this transaction — stock would become negative ({$newStock})."]);
+                    exit;
+                }
+                $pdo->prepare("UPDATE inventory_items SET current_stock = ? WHERE id = ?")->execute([$newStock, $itemId]);
+                $pdo->prepare("DELETE FROM inventory_transactions WHERE id = ?")->execute([$txId]);
+                // Recompute running balance chronologically for this item
+                $bSt = $pdo->prepare("SELECT id, quantity FROM inventory_transactions WHERE item_id = ? ORDER BY created_at ASC, id ASC");
+                $bSt->execute([$itemId]);
+                $running = 0;
+                $updBal = $pdo->prepare("UPDATE inventory_transactions SET running_balance = ? WHERE id = ?");
+                foreach ($bSt->fetchAll(PDO::FETCH_ASSOC) as $br) {
+                    $running += (int)$br['quantity'];
+                    $updBal->execute([$running, (int)$br['id']]);
+                }
+                $pdo->commit();
+                echo json_encode(['success'=>true,'message'=>"Transaction reversed & deleted. New stock: {$newStock}"]);
+                exit;
         }
     } catch (Exception $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
@@ -151,18 +266,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 // ── Fetch data ────────────────────────────────────────────────────────────
 $catFilter = trim($_GET['category'] ?? 'all'); // used only as initial UI hint
 
-// Categories master list
+// Categories master list (with item counts for management modal)
 $categories = [];
+$categoryRows = [];
 try {
-    $categories = $pdo->query("SELECT name FROM inventory_categories ORDER BY name ASC")->fetchAll(PDO::FETCH_COLUMN);
+    $categoryRows = $pdo->query("
+        SELECT c.id, c.name, COUNT(i.id) AS item_count
+        FROM inventory_categories c
+        LEFT JOIN inventory_items i ON i.category = c.name
+        GROUP BY c.id, c.name
+        ORDER BY c.name ASC
+    ")->fetchAll(PDO::FETCH_ASSOC);
+    $categories = array_column($categoryRows, 'name');
 } catch (Exception $e) {}
 if (empty($categories)) {
     $categories = ['Books', 'T-Shirts', 'Certificates', 'Stationery', 'Other'];
 }
 
-// Load all active items once — live search + pagination run in the browser (no server hits)
-$items = $pdo->query("SELECT * FROM inventory_items WHERE status = 'Active' ORDER BY category, item_name")->fetchAll(PDO::FETCH_ASSOC);
-$allItems = $items;
+// Load ALL items (Active + Inactive) — status filter, live search, and pagination run in browser
+$items = $pdo->query("SELECT * FROM inventory_items ORDER BY (status = 'Inactive') ASC, category, item_name")->fetchAll(PDO::FETCH_ASSOC);
+$allItems = array_values(array_filter($items, fn($i) => ($i['status'] ?? 'Active') === 'Active'));
+$inactiveCount = count($items) - count($allItems);
 
 // KPIs
 $totalItems = count($allItems);
@@ -395,6 +519,14 @@ body{font-family:var(--font);background:var(--bg);color:var(--text)}
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:14px;height:14px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                 Category
             </button>
+            <button type="button" class="btn-inv outline" onclick="openModal('manageCategoriesModal')" title="Rename or delete categories" style="height:36px;padding:.45rem .85rem;font-size:.8rem">
+                Manage Categories
+            </button>
+            <div style="display:inline-flex;gap:.25rem;margin-left:.35rem;border:1.5px solid var(--border);border-radius:999px;padding:2px;background:#fff" id="invStatusTabs">
+                <button type="button" class="inv-cat-btn active" data-status="Active" onclick="setInvStatus('Active')" style="border:none;padding:.35rem .75rem;font-size:.74rem">Active (<?= count($allItems) ?>)</button>
+                <button type="button" class="inv-cat-btn" data-status="Inactive" onclick="setInvStatus('Inactive')" style="border:none;padding:.35rem .75rem;font-size:.74rem">Inactive (<?= $inactiveCount ?>)</button>
+                <button type="button" class="inv-cat-btn" data-status="All" onclick="setInvStatus('All')" style="border:none;padding:.35rem .75rem;font-size:.74rem">All (<?= count($items) ?>)</button>
+            </div>
         </div>
         <div class="inv-toolbar-right">
             <div class="inv-search-wrap">
@@ -431,9 +563,9 @@ body{font-family:var(--font);background:var(--bg);color:var(--text)}
                 $catClass = strtolower(str_replace(' ','-',$item['category']));
                 $searchBlob = strtolower(trim(($item['item_name'] ?? '') . ' ' . ($item['description'] ?? '') . ' ' . ($item['category'] ?? '')));
             ?>
-            <tr class="inv-item-row" data-cat="<?= e($item['category']) ?>" data-search="<?= e($searchBlob) ?>" style="display:none">
+            <tr class="inv-item-row" data-cat="<?= e($item['category']) ?>" data-status="<?= e($item['status'] ?? 'Active') ?>" data-search="<?= e($searchBlob) ?>" style="display:none<?= ($item['status'] ?? 'Active') === 'Inactive' ? ';opacity:.72' : '' ?>">
                 <td class="inv-row-num" style="color:var(--text-3);font-size:.78rem"></td>
-                <td><div style="font-weight:700"><?= e($item['item_name']) ?></div><?php if($item['description']): ?><div style="font-size:.75rem;color:var(--text-3);margin-top:.1rem"><?= e(substr($item['description'],0,60)) ?></div><?php endif; ?></td>
+                <td><div style="font-weight:700"><?= e($item['item_name']) ?><?php if (($item['status'] ?? 'Active') === 'Inactive'): ?> <span style="margin-left:.35rem;font-size:.66rem;font-weight:800;padding:.15rem .45rem;border-radius:6px;background:#f1f5f9;color:#475569;border:1px solid #cbd5e1">Inactive</span><?php endif; ?></div><?php if($item['description']): ?><div style="font-size:.75rem;color:var(--text-3);margin-top:.1rem"><?= e(substr($item['description'],0,60)) ?></div><?php endif; ?></td>
                 <td><span class="cat-pill <?= $catClass ?>"><?= e($item['category']) ?></span></td>
                 <td style="font-family:var(--mono);font-weight:700;color:#059669"><?= $item['cost'] ? '₹'.number_format($item['cost'],2) : '<span style="color:var(--text-3)">—</span>' ?></td>
                 <td><span class="stock-num"><?= $item['current_stock'] ?></span> <span style="font-size:.75rem;color:var(--text-3)"><?= e($item['unit']) ?></span></td>
@@ -451,8 +583,12 @@ body{font-family:var(--font);background:var(--bg);color:var(--text)}
                             "description" => $item["description"] ?? "",
                             "status" => $item["status"] ?? "Active",
                         ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>)' title="Edit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
+                        <?php if (($item['status'] ?? 'Active') === 'Inactive'): ?>
+                        <button class="inv-act" style="border-color:#a7f3d0;background:#ecfdf5;color:#059669;width:auto;padding:0 .5rem;font-size:.7rem;font-weight:700" onclick="toggleItemStatus(<?= (int)$item['id'] ?>, 'Active')" title="Reactivate Item">Restore</button>
+                        <?php else: ?>
                         <button class="inv-act" onclick="openStockInFor(<?= $item['id'] ?>,'<?= e($item['item_name']) ?>')" title="Stock In"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
                         <button class="inv-act" onclick="openAdjustment(<?= $item['id'] ?>,'<?= e($item['item_name']) ?>',<?= $item['current_stock'] ?>)" title="Adjust"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg></button>
+                        <?php endif; ?>
                         <button class="inv-act" onclick="viewHistory(<?= $item['id'] ?>,'<?= e($item['item_name']) ?>')" title="History"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></button>
                         <button class="inv-act danger" onclick="deleteItem(<?= $item['id'] ?>,'<?= e($item['item_name']) ?>')" title="Delete"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>
                     </div>
@@ -477,14 +613,15 @@ body{font-family:var(--font);background:var(--bg);color:var(--text)}
         <div class="inv-panel-head"><div class="inv-panel-title">📋 Recent Transactions</div></div>
         <div style="overflow-x:auto">
         <table class="inv-tbl">
-            <thead><tr><th>Date</th><th>Item</th><th>Type</th><th>Qty</th><th>Balance</th><th>Reference</th><th>By</th></tr></thead>
+            <thead><tr><th>Date</th><th>Item</th><th>Type</th><th>Qty</th><th>Balance</th><th>Reference</th><th>By</th><th>Actions</th></tr></thead>
             <tbody>
             <?php if (empty($recentTxns)): ?>
-            <tr><td colspan="7" style="text-align:center;padding:2rem;color:var(--text-3)">No transactions recorded yet.</td></tr>
+            <tr><td colspan="8" style="text-align:center;padding:2rem;color:var(--text-3)">No transactions recorded yet.</td></tr>
             <?php else: foreach ($recentTxns as $tx):
                 $typeClass = strtolower(str_replace(' ','-',$tx['type']));
                 $qtyColor = $tx['quantity'] > 0 ? '#059669' : '#dc2626';
                 $qtyPrefix = $tx['quantity'] > 0 ? '+' : '';
+                $isDispTx = (strcasecmp((string)($tx['type'] ?? ''), 'Dispatch') === 0 || !empty($tx['dispatch_id']));
             ?>
             <tr>
                 <td style="font-size:.8rem;white-space:nowrap"><?= date('d M Y, h:i A', strtotime($tx['created_at'])) ?></td>
@@ -494,6 +631,23 @@ body{font-family:var(--font);background:var(--bg);color:var(--text)}
                 <td style="font-family:var(--mono);font-weight:700"><?= $tx['running_balance'] ?></td>
                 <td style="font-size:.8rem;color:var(--text-3)"><?= e($tx['reference_no'] ?: ($tx['supplier'] ?: '—')) ?></td>
                 <td style="font-size:.8rem"><?= e($tx['user_name'] ?? '—') ?></td>
+                <td style="white-space:nowrap">
+                    <div style="display:flex;gap:.3rem">
+                        <button type="button" class="inv-act" title="Edit Transaction" onclick='openEditTxn(<?= json_encode([
+                            "id" => (int)$tx["id"],
+                            "type" => (string)$tx["type"],
+                            "quantity" => (int)$tx["quantity"],
+                            "rate_per_item" => $tx["rate_per_item"] !== null ? (float)$tx["rate_per_item"] : "",
+                            "supplier" => (string)($tx["supplier"] ?? ""),
+                            "reference_no" => (string)($tx["reference_no"] ?? ""),
+                            "purchase_date" => (string)($tx["purchase_date"] ?? ""),
+                            "notes" => (string)($tx["notes"] ?? ""),
+                        ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>)'><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
+                        <?php if (!$isDispTx): ?>
+                        <button type="button" class="inv-act danger" title="Reverse & Delete Transaction" onclick="deleteTxn(<?= (int)$tx['id'] ?>, <?= (int)$tx['quantity'] ?>)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>
+                        <?php endif; ?>
+                    </div>
+                </td>
             </tr>
             <?php endforeach; endif; ?>
             </tbody>
@@ -630,9 +784,55 @@ body{font-family:var(--font);background:var(--bg);color:var(--text)}
     </div>
 </div></div>
 
+<!-- Manage Categories Modal -->
+<div class="inv-modal-overlay" id="manageCategoriesModal">
+<div class="inv-modal" style="max-width:520px">
+    <div class="inv-modal-header"><h3>Manage Categories</h3><button class="inv-modal-close" onclick="closeModal('manageCategoriesModal')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button></div>
+    <div class="inv-modal-body">
+        <?php if (empty($categoryRows)): ?>
+            <p style="color:var(--text-3);font-size:.85rem">No categories found in master table.</p>
+        <?php else: ?>
+            <div style="display:flex;flex-direction:column;gap:.55rem">
+            <?php foreach ($categoryRows as $cr): ?>
+                <div style="display:flex;align-items:center;gap:.5rem;padding:.5rem .65rem;border:1.5px solid var(--border);border-radius:10px;background:#f8fafc">
+                    <input type="text" id="cat_name_<?= (int)$cr['id'] ?>" value="<?= e($cr['name']) ?>" maxlength="100" style="flex:1;padding:.45rem .65rem;border:1.5px solid var(--border);border-radius:8px;font:.84rem var(--font);background:#fff">
+                    <span style="font-size:.72rem;font-weight:700;color:var(--text-3);white-space:nowrap"><?= (int)$cr['item_count'] ?> item(s)</span>
+                    <button type="button" class="btn-inv primary" style="padding:.4rem .7rem;font-size:.75rem" onclick="renameCategory(<?= (int)$cr['id'] ?>)">Rename</button>
+                    <button type="button" class="btn-inv outline" style="padding:.4rem .65rem;font-size:.75rem;color:#be123c;border-color:#fecdd3" onclick="deleteCategory(<?= (int)$cr['id'] ?>, <?= htmlspecialchars(json_encode($cr['name']), ENT_QUOTES, 'UTF-8') ?>, <?= (int)$cr['item_count'] ?>)">Delete</button>
+                </div>
+            <?php endforeach; ?>
+            </div>
+        <?php endif; ?>
+    </div>
+    <div class="inv-modal-footer"><button class="btn-inv outline" onclick="closeModal('manageCategoriesModal')">Close</button></div>
+</div></div>
+
+<!-- Edit Transaction Modal -->
+<div class="inv-modal-overlay" id="editTxnModal">
+<div class="inv-modal" style="max-width:500px">
+    <div class="inv-modal-header"><h3>Edit Transaction</h3><button class="inv-modal-close" onclick="closeModal('editTxnModal')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button></div>
+    <div class="inv-modal-body">
+        <input type="hidden" id="et_id">
+        <div id="et_info" style="padding:.6rem .85rem;background:#f8fafc;border-radius:8px;margin-bottom:.9rem;font-size:.82rem;color:var(--text-2)"></div>
+        <div class="inv-field-row">
+            <div class="inv-field"><label>Rate per Item (₹)</label><input type="number" id="et_rate" min="0" step="0.01" placeholder="Optional"></div>
+            <div class="inv-field"><label>Purchase Date</label><input type="date" id="et_pdate"></div>
+        </div>
+        <div class="inv-field-row">
+            <div class="inv-field"><label>Supplier</label><input type="text" id="et_supplier" placeholder="Optional"></div>
+            <div class="inv-field"><label>Invoice / Reference No</label><input type="text" id="et_ref" placeholder="Optional"></div>
+        </div>
+        <div class="inv-field"><label>Notes</label><textarea id="et_notes" rows="2" placeholder="Optional notes..."></textarea></div>
+    </div>
+    <div class="inv-modal-footer">
+        <button class="btn-inv outline" onclick="closeModal('editTxnModal')">Cancel</button>
+        <button class="btn-inv primary" onclick="saveEditTxn()">Save Transaction</button>
+    </div>
+</div></div>
+
 <!-- Transaction History Modal -->
 <div class="inv-modal-overlay" id="historyModal">
-<div class="inv-modal" style="max-width:700px">
+<div class="inv-modal" style="max-width:780px">
     <div class="inv-modal-header"><h3 id="hist_title">📋 Transaction History</h3><button class="inv-modal-close" onclick="closeModal('historyModal')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button></div>
     <div class="inv-modal-body" id="hist_body" style="max-height:500px;overflow-y:auto">Loading...</div>
     <div class="inv-modal-footer"><button class="btn-inv outline" onclick="closeModal('historyModal')">Close</button></div>
@@ -640,6 +840,8 @@ body{font-family:var(--font);background:var(--bg);color:var(--text)}
 
 <div class="inv-toast" id="invToast"></div>
 
+<?= csrfScriptTag() ?>
+<script src="../assets/js/csrf.js"></script>
 <script src="../assets/js/dashboard.js"></script>
 <script>
 function openModal(id){ document.getElementById(id).classList.add('open'); document.body.style.overflow='hidden'; }
@@ -651,8 +853,69 @@ function toast(msg,type='success'){
     t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),3500);
 }
 function post(data){
-    const fd=new FormData(); for(const k in data) fd.append(k,data[k]);
-    return fetch('',{method:'POST',body:fd}).then(r=>r.json());
+    const fd = (typeof portalFormData === 'function') ? portalFormData() : new FormData();
+    if (typeof gyanamAppendCsrf === 'function') gyanamAppendCsrf(fd);
+    for (const k in data) fd.append(k, data[k]);
+    return fetch('', { method: 'POST', body: fd }).then(r => r.json());
+}
+function escHtml(v){
+    return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function toggleItemStatus(id, label){
+    if (!confirm('Mark this item as ' + label + '?')) return;
+    post({ action: 'toggle_item_status', id }).then(r => {
+        if (r.success) { toast(r.message); setTimeout(() => location.reload(), 700); } else toast(r.message, 'error');
+    });
+}
+
+function renameCategory(id){
+    const name = (document.getElementById('cat_name_' + id)?.value || '').trim();
+    if (!name) { toast('Category name cannot be empty', 'error'); return; }
+    post({ action: 'rename_category', id, name }).then(r => {
+        if (r.success) { toast(r.message); setTimeout(() => location.reload(), 700); } else toast(r.message, 'error');
+    });
+}
+
+function deleteCategory(id, name, count){
+    if (count > 0) { toast('Cannot delete "' + name + '" — ' + count + ' item(s) still use it.', 'error'); return; }
+    if (!confirm('Delete category "' + name + '"?')) return;
+    post({ action: 'delete_category', id }).then(r => {
+        if (r.success) { toast(r.message); setTimeout(() => location.reload(), 700); } else toast(r.message, 'error');
+    });
+}
+
+function openEditTxn(tx){
+    document.getElementById('et_id').value = tx.id;
+    document.getElementById('et_info').textContent = (tx.type || 'Transaction') + ' · Qty: ' + (tx.quantity > 0 ? '+' : '') + tx.quantity + ' (quantity is fixed; reverse & re-enter to change qty)';
+    document.getElementById('et_rate').value = tx.rate_per_item !== '' && tx.rate_per_item !== null ? tx.rate_per_item : '';
+    document.getElementById('et_pdate').value = tx.purchase_date || '';
+    document.getElementById('et_supplier').value = tx.supplier || '';
+    document.getElementById('et_ref').value = tx.reference_no || '';
+    document.getElementById('et_notes').value = tx.notes || '';
+    openModal('editTxnModal');
+}
+
+function saveEditTxn(){
+    post({
+        action: 'edit_transaction',
+        id: document.getElementById('et_id').value,
+        rate_per_item: document.getElementById('et_rate').value,
+        purchase_date: document.getElementById('et_pdate').value,
+        supplier: document.getElementById('et_supplier').value.trim(),
+        reference_no: document.getElementById('et_ref').value.trim(),
+        notes: document.getElementById('et_notes').value.trim()
+    }).then(r => {
+        if (r.success) { toast(r.message); setTimeout(() => location.reload(), 700); } else toast(r.message, 'error');
+    });
+}
+
+function deleteTxn(id, qty){
+    const actionWord = qty >= 0 ? ('subtract ' + qty) : ('add back ' + Math.abs(qty));
+    if (!confirm('Reverse and delete this transaction? This will ' + actionWord + ' unit(s) from current stock and recompute running balances.')) return;
+    post({ action: 'delete_transaction', id }).then(r => {
+        if (r.success) { toast(r.message); setTimeout(() => location.reload(), 700); } else toast(r.message, 'error');
+    });
 }
 
 function addItem(){
@@ -778,15 +1041,18 @@ function viewHistory(id,name){
     openModal('historyModal');
     post({action:'get_transactions',item_id:id}).then(r=>{
         if(!r.success||!r.data.length){document.getElementById('hist_body').innerHTML='<p style="text-align:center;color:var(--text-3);padding:2rem">No transactions found.</p>';return;}
-        let html='<table class="inv-tbl"><thead><tr><th>Date Added</th><th>Purchase Date</th><th>Type</th><th>Qty</th><th>Rate (₹)</th><th>Total (₹)</th><th>Balance</th><th>Reference</th><th>Notes</th></tr></thead><tbody>';
+        let html='<table class="inv-tbl"><thead><tr><th>Date Added</th><th>Purchase Date</th><th>Type</th><th>Qty</th><th>Rate (₹)</th><th>Total (₹)</th><th>Balance</th><th>Reference</th><th>Notes</th><th>Actions</th></tr></thead><tbody>';
         r.data.forEach(t=>{
-            const tc=t.type.toLowerCase().replace(' ','-');
+            const tc=String(t.type||'').toLowerCase().replace(' ','-');
             const col=t.quantity>0?'#059669':'#dc2626';
             const pfx=t.quantity>0?'+':'';
             const rate=t.rate_per_item?'₹'+parseFloat(t.rate_per_item).toLocaleString('en-IN',{minimumFractionDigits:2}):'—';
             const total=t.total_amount?'₹'+parseFloat(t.total_amount).toLocaleString('en-IN',{minimumFractionDigits:2}):'—';
             const purDate=t.purchase_date?new Date(t.purchase_date).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}):'—';
-            html+=`<tr><td style="font-size:.78rem;white-space:nowrap">${new Date(t.created_at).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}</td><td style="font-size:.78rem;white-space:nowrap;color:${t.purchase_date?'#7c3aed':'#9ca3af'};font-weight:${t.purchase_date?700:400}">${purDate}</td><td><span class="txn-type ${tc}">${t.type}</span></td><td style="font-family:var(--mono);font-weight:800;color:${col}">${pfx}${t.quantity}</td><td style="font-family:var(--mono);font-size:.82rem;color:#6b7280">${rate}</td><td style="font-family:var(--mono);font-size:.82rem;font-weight:700;color:#059669">${total}</td><td style="font-family:var(--mono);font-weight:700">${t.running_balance}</td><td style="font-size:.78rem">${t.reference_no||t.supplier||'—'}</td><td style="font-size:.78rem;max-width:120px;overflow:hidden;text-overflow:ellipsis">${t.notes||'—'}</td></tr>`;
+            const isDisp=String(t.type||'').toLowerCase()==='dispatch' || !!t.dispatch_id;
+            const txObj=escHtml(JSON.stringify({id:parseInt(t.id,10),type:t.type||'',quantity:parseInt(t.quantity,10),rate_per_item:t.rate_per_item??'',supplier:t.supplier||'',reference_no:t.reference_no||'',purchase_date:t.purchase_date||'',notes:t.notes||''}));
+            const delBtn=isDisp?'':`<button type="button" class="inv-act danger" title="Reverse & Delete" onclick="deleteTxn(${parseInt(t.id,10)}, ${parseInt(t.quantity,10)})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>`;
+            html+=`<tr><td style="font-size:.78rem;white-space:nowrap">${new Date(t.created_at).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}</td><td style="font-size:.78rem;white-space:nowrap;color:${t.purchase_date?'#7c3aed':'#9ca3af'};font-weight:${t.purchase_date?700:400}">${purDate}</td><td><span class="txn-type ${escHtml(tc)}">${escHtml(t.type)}</span></td><td style="font-family:var(--mono);font-weight:800;color:${col}">${pfx}${t.quantity}</td><td style="font-family:var(--mono);font-size:.82rem;color:#6b7280">${rate}</td><td style="font-family:var(--mono);font-size:.82rem;font-weight:700;color:#059669">${total}</td><td style="font-family:var(--mono);font-weight:700">${t.running_balance}</td><td style="font-size:.78rem">${escHtml(t.reference_no||t.supplier||'—')}</td><td style="font-size:.78rem;max-width:120px;overflow:hidden;text-overflow:ellipsis">${escHtml(t.notes||'—')}</td><td style="white-space:nowrap"><div style="display:flex;gap:.25rem"><button type="button" class="inv-act" title="Edit" onclick="openEditTxn(${txObj})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>${delBtn}</div></td></tr>`;
         });
         html+='</tbody></table>';
         document.getElementById('hist_body').innerHTML=html;
@@ -807,6 +1073,7 @@ function deleteItem(id,name){
     if(!rows.length) return;
 
     let invCat = <?= json_encode($catFilter !== '' ? $catFilter : 'all') ?>;
+    let invStatus = 'Active';
     let invQuery = '';
     let invPage = 1;
     let searchTimer = null;
@@ -821,14 +1088,18 @@ function deleteItem(id,name){
         const q = invQuery.trim().toLowerCase();
         return rows.filter(row => {
             const catOk = invCat === 'all' || row.dataset.cat === invCat;
+            const statusOk = invStatus === 'All' || (row.dataset.status || 'Active') === invStatus;
             const searchOk = !q || (row.dataset.search || '').includes(q);
-            return catOk && searchOk;
+            return catOk && statusOk && searchOk;
         });
     }
 
     function syncCatTabs(){
         document.querySelectorAll('#invCatTabs .inv-cat-btn[data-cat]').forEach(btn=>{
             btn.classList.toggle('active', btn.dataset.cat === invCat);
+        });
+        document.querySelectorAll('#invStatusTabs .inv-cat-btn[data-status]').forEach(btn=>{
+            btn.classList.toggle('active', btn.dataset.status === invStatus);
         });
     }
 
@@ -911,6 +1182,12 @@ function deleteItem(id,name){
 
     window.setInvCategory = function(cat){
         invCat = cat || 'all';
+        invPage = 1;
+        renderInvList();
+    };
+
+    window.setInvStatus = function(status){
+        invStatus = status || 'Active';
         invPage = 1;
         renderInvList();
     };
