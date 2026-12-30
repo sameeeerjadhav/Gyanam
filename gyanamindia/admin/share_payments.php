@@ -130,6 +130,291 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     exit;
 }
 
+// Helper: re-sync admissions.ho_share_paid & share_payment_date for affected admission IDs
+$syncAdmissionsHoShare = static function (PDO $pdo, int $atcId, array $admissionIds): void {
+    $admissionIds = array_values(array_unique(array_filter(array_map('intval', $admissionIds), static fn($id) => $id > 0)));
+    if ($atcId <= 0 || empty($admissionIds)) {
+        return;
+    }
+    $paidMap = [];
+    $st = $pdo->prepare("SELECT student_ids, paid_at, created_at FROM share_payments WHERE atc_id = ? AND status = 'Completed'");
+    $st->execute([$atcId]);
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $pr) {
+        $ids = json_decode((string)($pr['student_ids'] ?? '[]'), true);
+        if (!is_array($ids)) continue;
+        $when = $pr['paid_at'] ?: $pr['created_at'] ?: date('Y-m-d H:i:s');
+        foreach ($ids as $sid) {
+            $sid = (int)$sid;
+            if ($sid > 0 && !isset($paidMap[$sid])) {
+                $paidMap[$sid] = $when;
+            }
+        }
+    }
+    $updPaid   = $pdo->prepare("UPDATE admissions SET ho_share_paid = 1, share_payment_date = ? WHERE id = ? AND atc_id = ?");
+    $updUnpaid = $pdo->prepare("UPDATE admissions SET ho_share_paid = 0, share_payment_date = NULL WHERE id = ? AND atc_id = ?");
+    foreach ($admissionIds as $aid) {
+        if (isset($paidMap[$aid])) {
+            $updPaid->execute([$paidMap[$aid], $aid, $atcId]);
+        } else {
+            $updUnpaid->execute([$aid, $atcId]);
+        }
+    }
+};
+
+// Load ATC students for editing an offline share payment
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'get_atc_students_for_edit') {
+    header('Content-Type: application/json');
+    requireValidCsrf('json');
+    try {
+        ensureSharePaymentSchema($pdo);
+        ensureHoShareSnapshotColumn($pdo);
+        $paymentId = (int)($_POST['payment_id'] ?? 0);
+        $st = $pdo->prepare("SELECT * FROM share_payments WHERE id = ? LIMIT 1");
+        $st->execute([$paymentId]);
+        $pmt = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$pmt) {
+            echo json_encode(['success' => false, 'message' => 'Payment record not found.']);
+            exit;
+        }
+        $atcId = (int)$pmt['atc_id'];
+        $currentIds = json_decode((string)($pmt['student_ids'] ?? '[]'), true);
+        $currentIds = is_array($currentIds) ? array_map('intval', $currentIds) : [];
+        $currentSet = array_fill_keys($currentIds, true);
+
+        // Students already marked paid in OTHER Completed payments
+        $otherPaidSet = [];
+        $ost = $pdo->prepare("SELECT student_ids FROM share_payments WHERE atc_id = ? AND status = 'Completed' AND id <> ?");
+        $ost->execute([$atcId, $paymentId]);
+        foreach ($ost->fetchAll(PDO::FETCH_ASSOC) as $or) {
+            $oids = json_decode((string)($or['student_ids'] ?? '[]'), true);
+            if (!is_array($oids)) continue;
+            foreach ($oids as $oid) {
+                $otherPaidSet[(int)$oid] = true;
+            }
+        }
+
+        $pack = buildHoShareAmountMap($pdo, $atcId);
+        $ast = $pdo->prepare("
+            SELECT id, roll_no, registration_id, first_name, middle_name, last_name, course, material_type,
+                   COALESCE(ho_share_snapshot, 0) AS ho_share_snapshot
+            FROM admissions
+            WHERE atc_id = ? AND status = 'Active'
+            ORDER BY roll_no ASC, id ASC
+        ");
+        $ast->execute([$atcId]);
+        $students = [];
+        foreach ($ast->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $sid = (int)$row['id'];
+            $snap = ((float)$row['ho_share_snapshot'] > 0) ? (float)$row['ho_share_snapshot'] : null;
+            $amt = resolveAdmissionHoShareAmount(
+                (string)($row['course'] ?? ''),
+                $pack['map'],
+                (float)$pack['default'],
+                $snap,
+                $row['material_type'] ?? null
+            );
+            $name = function_exists('studentDisplayNameFrom')
+                ? studentDisplayNameFrom($row)
+                : preg_replace('/\s+/', ' ', trim(($row['first_name'] ?? '') . ' ' . ($row['middle_name'] ?? '') . ' ' . ($row['last_name'] ?? '')));
+            $students[] = [
+                'id'           => $sid,
+                'name'         => $name,
+                'roll_no'      => (string)($row['roll_no'] ?? ''),
+                'course'       => (string)($row['course'] ?? ''),
+                'share_amount' => $amt,
+                'selected'     => isset($currentSet[$sid]),
+                'paid_other'   => isset($otherPaidSet[$sid]) && !isset($currentSet[$sid]),
+            ];
+        }
+        echo json_encode(['success' => true, 'students' => $students]);
+    } catch (Exception $e) {
+        echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+    }
+    exit;
+}
+
+// Edit share payment (full edit for offline/manual; remarks-only for captured Razorpay pay_xxx)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'edit_share_payment') {
+    header('Content-Type: application/json');
+    requireValidCsrf('json');
+    try {
+        ensureSharePaymentSchema($pdo);
+        $paymentId = (int)($_POST['payment_id'] ?? 0);
+        if ($paymentId <= 0) {
+            echo json_encode(['success' => false, 'message' => 'Invalid payment ID.']);
+            exit;
+        }
+        $pdo->beginTransaction();
+        $st = $pdo->prepare("SELECT * FROM share_payments WHERE id = ? LIMIT 1 FOR UPDATE");
+        $st->execute([$paymentId]);
+        $pmt = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$pmt) {
+            $pdo->rollBack();
+            echo json_encode(['success' => false, 'message' => 'Payment record not found.']);
+            exit;
+        }
+        $isRzpCaptured = str_starts_with((string)($pmt['razorpay_payment_id'] ?? ''), 'pay_');
+        $remarks = trim((string)($_POST['remarks'] ?? ''));
+
+        if ($isRzpCaptured) {
+            $pdo->prepare("UPDATE share_payments SET remarks = ? WHERE id = ?")
+                ->execute([$remarks !== '' ? $remarks : null, $paymentId]);
+            $pdo->commit();
+            echo json_encode(['success' => true, 'message' => 'Remarks updated (captured Razorpay payment amounts/students are locked).']);
+            exit;
+        }
+
+        $atcId = (int)$pmt['atc_id'];
+        $allowedModes = ['Cash', 'Bank Transfer', 'UPI', 'Cheque', 'Razorpay', 'Online'];
+        $payMode = trim((string)($_POST['payment_mode'] ?? ($pmt['payment_mode'] ?? 'Cash')));
+        if (!in_array($payMode, $allowedModes, true)) {
+            $payMode = 'Cash';
+        }
+        $allowedSt = ['Completed', 'Pending', 'Failed', 'Cancelled'];
+        $status = trim((string)($_POST['status'] ?? ($pmt['status'] ?? 'Completed')));
+        if (!in_array($status, $allowedSt, true)) {
+            $pdo->rollBack();
+            echo json_encode(['success' => false, 'message' => 'Invalid payment status.']);
+            exit;
+        }
+        $shareAmt = round((float)($_POST['total_share_amount'] ?? 0), 2);
+        $txnFee   = max(0, round((float)($_POST['transaction_fee'] ?? 0), 2));
+        if ($shareAmt <= 0) {
+            $pdo->rollBack();
+            echo json_encode(['success' => false, 'message' => 'Share amount must be greater than zero.']);
+            exit;
+        }
+        $totalAmt = round($shareAmt + $txnFee, 2);
+
+        $paidDateRaw = trim((string)($_POST['paid_at'] ?? ''));
+        $paidAtSql = $pmt['paid_at'] ?: $pmt['created_at'] ?: date('Y-m-d H:i:s');
+        if ($paidDateRaw !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $paidDateRaw)) {
+            $timePart = (!empty($pmt['paid_at']) && preg_match('/\s(\d{2}:\d{2}:\d{2})$/', (string)$pmt['paid_at'], $tm))
+                ? $tm[1]
+                : date('H:i:s');
+            $paidAtSql = $paidDateRaw . ' ' . $timePart;
+        }
+
+        $oldIds = json_decode((string)($pmt['student_ids'] ?? '[]'), true);
+        $oldIds = is_array($oldIds) ? array_values(array_unique(array_filter(array_map('intval', $oldIds), static fn($id) => $id > 0))) : [];
+
+        $newIds = $oldIds;
+        if (isset($_POST['student_ids_json'])) {
+            $decoded = json_decode((string)$_POST['student_ids_json'], true);
+            if (!is_array($decoded)) {
+                $pdo->rollBack();
+                echo json_encode(['success' => false, 'message' => 'Invalid student selection.']);
+                exit;
+            }
+            $newIds = array_values(array_unique(array_filter(array_map('intval', $decoded), static fn($id) => $id > 0)));
+            if (empty($newIds)) {
+                $pdo->rollBack();
+                echo json_encode(['success' => false, 'message' => 'Select at least one student for this payment.']);
+                exit;
+            }
+            $ph = implode(',', array_fill(0, count($newIds), '?'));
+            $chk = $pdo->prepare("SELECT COUNT(*) FROM admissions WHERE atc_id = ? AND id IN ($ph)");
+            $chk->execute(array_merge([$atcId], $newIds));
+            if ((int)$chk->fetchColumn() !== count($newIds)) {
+                $pdo->rollBack();
+                echo json_encode(['success' => false, 'message' => 'One or more selected students do not belong to this ATC.']);
+                exit;
+            }
+            // Prevent double-paying a student across two Completed records
+            if ($status === 'Completed') {
+                $otherPaid = [];
+                $ost = $pdo->prepare("SELECT id, student_ids FROM share_payments WHERE atc_id = ? AND status = 'Completed' AND id <> ?");
+                $ost->execute([$atcId, $paymentId]);
+                foreach ($ost->fetchAll(PDO::FETCH_ASSOC) as $or) {
+                    $oids = json_decode((string)($or['student_ids'] ?? '[]'), true);
+                    if (!is_array($oids)) continue;
+                    foreach ($oids as $oid) {
+                        $otherPaid[(int)$oid] = (int)$or['id'];
+                    }
+                }
+                foreach ($newIds as $nid) {
+                    if (isset($otherPaid[$nid])) {
+                        $pdo->rollBack();
+                        echo json_encode(['success' => false, 'message' => "Student admission #{$nid} is already paid in payment #{$otherPaid[$nid]}."]);
+                        exit;
+                    }
+                }
+            }
+        }
+
+        $pdo->prepare("
+            UPDATE share_payments
+            SET student_ids = ?,
+                total_share_amount = ?,
+                transaction_fee = ?,
+                total_amount = ?,
+                status = ?,
+                payment_mode = ?,
+                paid_at = ?,
+                remarks = ?
+            WHERE id = ?
+        ")->execute([
+            json_encode($newIds),
+            $shareAmt,
+            $txnFee,
+            $totalAmt,
+            $status,
+            $payMode,
+            $paidAtSql,
+            $remarks !== '' ? $remarks : null,
+            $paymentId,
+        ]);
+
+        $syncAdmissionsHoShare($pdo, $atcId, array_merge($oldIds, $newIds));
+        $pdo->commit();
+        echo json_encode(['success' => true, 'message' => "Payment #{$paymentId} updated successfully."]);
+    } catch (Exception $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+    }
+    exit;
+}
+
+// Delete offline/manual (or unpaid non-captured) share payment and restore student unpaid status
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'delete_share_payment') {
+    header('Content-Type: application/json');
+    requireValidCsrf('json');
+    try {
+        ensureSharePaymentSchema($pdo);
+        $paymentId = (int)($_POST['payment_id'] ?? 0);
+        if ($paymentId <= 0) {
+            echo json_encode(['success' => false, 'message' => 'Invalid payment ID.']);
+            exit;
+        }
+        $pdo->beginTransaction();
+        $st = $pdo->prepare("SELECT * FROM share_payments WHERE id = ? LIMIT 1 FOR UPDATE");
+        $st->execute([$paymentId]);
+        $pmt = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$pmt) {
+            $pdo->rollBack();
+            echo json_encode(['success' => false, 'message' => 'Payment record not found.']);
+            exit;
+        }
+        if (str_starts_with((string)($pmt['razorpay_payment_id'] ?? ''), 'pay_')) {
+            $pdo->rollBack();
+            echo json_encode(['success' => false, 'message' => 'Captured Razorpay payments cannot be deleted here.']);
+            exit;
+        }
+        $atcId = (int)$pmt['atc_id'];
+        $oldIds = json_decode((string)($pmt['student_ids'] ?? '[]'), true);
+        $oldIds = is_array($oldIds) ? array_map('intval', $oldIds) : [];
+
+        $pdo->prepare("DELETE FROM share_payments WHERE id = ?")->execute([$paymentId]);
+        $syncAdmissionsHoShare($pdo, $atcId, $oldIds);
+        $pdo->commit();
+        echo json_encode(['success' => true, 'message' => "Payment #{$paymentId} deleted and student HO share statuses updated."]);
+    } catch (Exception $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+    }
+    exit;
+}
+
 // Filters (validated; empty date means no bound)
 $rawAtc = trim((string)($_GET['atc'] ?? 'all'));
 $atcFilter = ($rawAtc !== 'all' && ctype_digit($rawAtc) && (int)$rawAtc > 0) ? (string)(int)$rawAtc : 'all';
@@ -1589,9 +1874,18 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                                         <?php endif; ?>
                                     </td>
                                     <td style="white-space:nowrap">
-                                        <button class="btn-action" onclick="viewTransactionDetails(<?= $txn['id'] ?>)" title="View Details">
+                                        <?php $isRzpCapturedRow = str_starts_with((string)($txn['razorpay_payment_id'] ?? ''), 'pay_'); ?>
+                                        <button class="btn-action" onclick="viewTransactionDetails(<?= (int)$txn['id'] ?>)" title="View Details">
                                             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                                         </button>
+                                        <button type="button" class="btn-action" onclick="openEditSharePayment(<?= (int)$txn['id'] ?>)" title="<?= $isRzpCapturedRow ? 'Edit Remarks' : 'Edit Payment' ?>">
+                                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                                        </button>
+                                        <?php if (!$isRzpCapturedRow): ?>
+                                        <button type="button" class="btn-action" style="color:#be123c" onclick="deleteSharePayment(<?= (int)$txn['id'] ?>)" title="Delete / Void Payment">
+                                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+                                        </button>
+                                        <?php endif; ?>
                                         <?php if (in_array($txn['status'], ['Cancelled', 'Failed', 'Pending'], true) && !empty($txn['razorpay_order_id'])): ?>
                                         <button type="button" class="btn-action" onclick="reconcileRazorpayPayment(<?= (int)$txn['id'] ?>, this)" title="Check Razorpay &amp; mark Completed if paid">
                                             ↻
@@ -1751,6 +2045,80 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
     </div>
 </div>
 
+<!-- Edit Share Payment Modal -->
+<div class="modal-overlay" id="editShareModal">
+    <div class="modal-panel" style="max-width:680px">
+        <div class="modal-header">
+            <div class="modal-header-left">
+                <div>
+                    <div class="modal-title" id="editShareTitle">Edit Payment</div>
+                    <div class="modal-subtitle" id="editShareSubtitle">Modify offline share payment or update remarks</div>
+                </div>
+            </div>
+            <button class="btn-close" onclick="closeEditShareModal()" aria-label="Close">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+        </div>
+        <div class="modal-body">
+            <input type="hidden" id="esp_id">
+            <div id="esp_rzp_notice" style="display:none;background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a;padding:.65rem .85rem;border-radius:8px;font-size:.8rem;margin-bottom:1rem">
+                This is a captured Razorpay payment. Amounts, status, and linked students are locked for audit integrity; only remarks can be edited.
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:.85rem;margin-bottom:.85rem">
+                <div class="filter-group">
+                    <label class="filter-label">Share Amount (₹)</label>
+                    <input type="number" step="0.01" min="0.01" id="esp_share" class="form-control">
+                </div>
+                <div class="filter-group">
+                    <label class="filter-label">Transaction Fee (₹)</label>
+                    <input type="number" step="0.01" min="0" id="esp_fee" class="form-control">
+                </div>
+                <div class="filter-group">
+                    <label class="filter-label">Payment Mode</label>
+                    <select id="esp_mode" class="form-control">
+                        <option value="Cash">Cash</option>
+                        <option value="Bank Transfer">Bank Transfer</option>
+                        <option value="UPI">UPI</option>
+                        <option value="Cheque">Cheque</option>
+                        <option value="Razorpay">Razorpay</option>
+                        <option value="Online">Online</option>
+                    </select>
+                </div>
+                <div class="filter-group">
+                    <label class="filter-label">Status</label>
+                    <select id="esp_status" class="form-control">
+                        <option value="Completed">Completed</option>
+                        <option value="Pending">Pending</option>
+                        <option value="Failed">Failed</option>
+                        <option value="Cancelled">Cancelled</option>
+                    </select>
+                </div>
+                <div class="filter-group">
+                    <label class="filter-label">Paid Date</label>
+                    <input type="date" id="esp_date" class="form-control">
+                </div>
+                <div class="filter-group">
+                    <label class="filter-label">Remarks</label>
+                    <input type="text" id="esp_remarks" class="form-control" placeholder="Reference / notes">
+                </div>
+            </div>
+            <div id="esp_students_wrap" style="margin-top:.75rem">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:.4rem;gap:.5rem;flex-wrap:wrap">
+                    <label class="filter-label" style="margin:0">Linked Students</label>
+                    <button type="button" class="btn-outline" style="padding:.3rem .65rem;font-size:.75rem" onclick="recalcShareFromChecked()">Recalc Share from Selected</button>
+                </div>
+                <div id="esp_students_list" style="max-height:220px;overflow-y:auto;border:1px solid var(--color-border);border-radius:10px;padding:.5rem;background:var(--color-surface-raised)">
+                    <div style="padding:.75rem;color:var(--color-text-muted);font-size:.82rem">Loading students…</div>
+                </div>
+            </div>
+        </div>
+        <div class="modal-footer" style="justify-content:space-between">
+            <button type="button" class="btn-ghost" onclick="closeEditShareModal()">Cancel</button>
+            <button type="button" class="btn-primary" id="esp_save_btn" onclick="saveEditSharePayment()">Save Changes</button>
+        </div>
+    </div>
+</div>
+
 <?= csrfScriptTag() ?>
 <script src="../assets/js/csrf.js"></script>
 <script src="../assets/js/dashboard.js"></script>
@@ -1897,6 +2265,121 @@ function closeModal() {
     document.getElementById('transactionModal').classList.remove('active');
 }
 
+function closeEditShareModal() {
+    document.getElementById('editShareModal').classList.remove('active');
+}
+
+let espStudentsCache = [];
+let espIsRzpCaptured = false;
+
+function openEditSharePayment(txnId) {
+    const txn = transactions.find(t => t.id == txnId);
+    if (!txn) return;
+    espIsRzpCaptured = String(txn.razorpay_payment_id || '').startsWith('pay_');
+
+    document.getElementById('esp_id').value = txn.id;
+    document.getElementById('editShareTitle').textContent = `Edit Payment #${txn.id}`;
+    document.getElementById('editShareSubtitle').textContent = `${txn.atc_name || ''}`;
+    document.getElementById('esp_share').value = Number(txn.total_share_amount || 0).toFixed(2);
+    document.getElementById('esp_fee').value = Number(txn.transaction_fee || 0).toFixed(2);
+    document.getElementById('esp_mode').value = txn.payment_mode || (espIsRzpCaptured ? 'Online' : 'Cash');
+    document.getElementById('esp_status').value = txn.status || 'Completed';
+    const rawDate = String(txn.paid_at || txn.created_at || '').slice(0, 10);
+    document.getElementById('esp_date').value = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '';
+    document.getElementById('esp_remarks').value = txn.remarks || '';
+
+    document.getElementById('esp_rzp_notice').style.display = espIsRzpCaptured ? '' : 'none';
+    ['esp_share', 'esp_fee', 'esp_mode', 'esp_status', 'esp_date'].forEach(id => {
+        document.getElementById(id).disabled = espIsRzpCaptured;
+    });
+    document.getElementById('esp_students_wrap').style.display = espIsRzpCaptured ? 'none' : '';
+    document.getElementById('editShareModal').classList.add('active');
+
+    if (espIsRzpCaptured) return;
+
+    const listEl = document.getElementById('esp_students_list');
+    listEl.innerHTML = '<div style="padding:.75rem;color:var(--color-text-muted);font-size:.82rem">Loading students…</div>';
+    espStudentsCache = [];
+    const fd = portalFd();
+    fd.append('action', 'get_atc_students_for_edit');
+    fd.append('payment_id', String(txnId));
+    fetch('share_payments.php', { method: 'POST', body: fd })
+        .then(r => r.json())
+        .then(res => {
+            if (!res.success) {
+                listEl.innerHTML = `<div style="padding:.75rem;color:#dc2626">${escHtml(res.message || 'Could not load students')}</div>`;
+                return;
+            }
+            espStudentsCache = res.students || [];
+            if (!espStudentsCache.length) {
+                listEl.innerHTML = '<div style="padding:.75rem;color:var(--color-text-muted);font-size:.82rem">No active students in this ATC.</div>';
+                return;
+            }
+            listEl.innerHTML = espStudentsCache.map(s => `
+                <label style="display:flex;align-items:center;gap:.55rem;padding:.45rem .55rem;border-bottom:1px solid var(--color-border);font-size:.82rem;opacity:${s.paid_other ? '0.55' : '1'};cursor:${s.paid_other ? 'not-allowed' : 'pointer'}">
+                    <input type="checkbox" class="esp-stu-cb" value="${s.id}" data-amt="${Number(s.share_amount || 0)}" ${s.selected ? 'checked' : ''} ${s.paid_other ? 'disabled' : ''}>
+                    <span style="flex:1"><strong>${escHtml(s.name)}</strong> <span style="color:var(--color-text-muted);font-family:var(--font-mono);font-size:.74rem">${escHtml(s.roll_no)} · ${escHtml(s.course)}</span>${s.paid_other ? ' <span style="color:#b45309;font-size:.72rem">(paid in another txn)</span>' : ''}</span>
+                    <span style="font-weight:700;color:#059669;font-family:var(--font-mono)">₹${Number(s.share_amount || 0).toFixed(0)}</span>
+                </label>
+            `).join('');
+        })
+        .catch(() => {
+            listEl.innerHTML = '<div style="padding:.75rem;color:#dc2626">Failed to load students.</div>';
+        });
+}
+
+function recalcShareFromChecked() {
+    let sum = 0;
+    document.querySelectorAll('.esp-stu-cb:checked').forEach(cb => {
+        sum += parseFloat(cb.dataset.amt || '0') || 0;
+    });
+    document.getElementById('esp_share').value = sum.toFixed(2);
+}
+
+async function saveEditSharePayment() {
+    const id = document.getElementById('esp_id').value;
+    const btn = document.getElementById('esp_save_btn');
+    btn.disabled = true;
+    try {
+        const fd = portalFd();
+        fd.append('action', 'edit_share_payment');
+        fd.append('payment_id', id);
+        fd.append('remarks', document.getElementById('esp_remarks').value.trim());
+        if (!espIsRzpCaptured) {
+            fd.append('total_share_amount', document.getElementById('esp_share').value);
+            fd.append('transaction_fee', document.getElementById('esp_fee').value || '0');
+            fd.append('payment_mode', document.getElementById('esp_mode').value);
+            fd.append('status', document.getElementById('esp_status').value);
+            fd.append('paid_at', document.getElementById('esp_date').value);
+            if (espStudentsCache.length > 0) {
+                const selectedIds = Array.from(document.querySelectorAll('.esp-stu-cb:checked')).map(cb => parseInt(cb.value, 10));
+                fd.append('student_ids_json', JSON.stringify(selectedIds));
+            }
+        }
+        const res = await (await fetch('share_payments.php', { method: 'POST', body: fd })).json();
+        alert(res.message || (res.success ? 'Updated' : 'Failed'));
+        if (res.success) location.reload();
+    } catch (e) {
+        alert('Network error: ' + e.message);
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+async function deleteSharePayment(paymentId) {
+    if (!confirm(`Delete payment #${paymentId}?\n\nAny students covered only by this payment will return to unpaid HO share status.`)) return;
+    try {
+        const fd = portalFd();
+        fd.append('action', 'delete_share_payment');
+        fd.append('payment_id', String(paymentId));
+        const res = await (await fetch('share_payments.php', { method: 'POST', body: fd })).json();
+        alert(res.message || (res.success ? 'Deleted' : 'Failed'));
+        if (res.success) location.reload();
+    } catch (e) {
+        alert('Network error: ' + e.message);
+    }
+}
+
 async function reconcileRazorpayPayment(paymentId, btn) {
     if (!confirm('Check Razorpay for payment #' + paymentId + ' and mark Completed if money was captured?')) return;
     const prev = btn ? btn.textContent : '';
@@ -1948,9 +2431,12 @@ async function healAllRazorpay() {
 document.getElementById('transactionModal').addEventListener('click', function(e) {
     if (e.target === this) closeModal();
 });
+document.getElementById('editShareModal').addEventListener('click', function(e) {
+    if (e.target === this) closeEditShareModal();
+});
 
 document.addEventListener('keydown', function(e) {
-    if (e.key === 'Escape') closeModal();
+    if (e.key === 'Escape') { closeModal(); closeEditShareModal(); }
 });
 </script>
 
