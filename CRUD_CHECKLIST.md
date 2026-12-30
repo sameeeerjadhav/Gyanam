@@ -18,13 +18,13 @@ Related: [SECURITY_AUDIT_TODO.md](SECURITY_AUDIT_TODO.md) (security backlog trac
   - [x] View & reactivate `Inactive` items (`WHERE status = 'Active'` hardcoded at `:161`).
   - [x] Edit / Delete inventory categories (`:75`).
   - [x] Edit / Delete / Reverse `inventory_transactions` (`:87, 114`).
-- [ ] **Schemes Edit & `Specific ATC` Picker** — Add Edit form (name, trigger count, benefit, dates, description) + `Specific ATC` selector + edit/revoke unlocked benefits (`gyanamindia/admin/schemes.php:26-70`).
-- [ ] **Training Videos & Assignments Edit** — Edit video title/description/URL/replace file/status; edit assignment start date/ATC & bulk extend/revoke (`gyanamindia/admin/training_videos.php:59-156`).
-- [ ] **Students Management for Admin** — Add student detail/view page, Edit, status/deactivate toggle, and Delete (`gyanamindia/admin/students.php`).
+- [x] **Schemes Edit & `Specific ATC` Picker** — Add Edit form (name, trigger count, benefit, dates, description) + `Specific ATC` selector + edit/revoke unlocked benefits (`gyanamindia/admin/schemes.php:26-70`). *(Done 2026-12-30; upload pending check)*
+- [x] **Training Videos & Assignments Edit** — Edit video title/description/URL/replace file/status; edit assignment start date/ATC & bulk extend/revoke (`gyanamindia/admin/training_videos.php:59-156`). *(Done 2026-12-30; upload pending check)*
+- [x] **Students Management for Admin** — Add student detail/view page, Edit, status/deactivate toggle, and Delete (`gyanamindia/admin/students.php`). *(Done 2026-12-30; upload pending check)*
 
 ### Medium Priority
-- [ ] **Issued Certificates Registry** — Page to view, edit metadata, revoke, or delete records created by `generate_course_certificate.php:365`, `generate_abacus_vedic_print_pack.php:124`, `generate_manual_certificate_pack.php:254`, `generate_manual_course_certificate.php:219`.
-- [ ] **Clear / Reset Marks & Grades** — Add reset/clear button for IT ATC marks (`gyanamindia/admin/print_certificates.php:30`) and Abacus/Vedic grades (`gyanamindia/admin/abacus_vedic_certificates.php:89`).
+- [x] **Issued Certificates Registry** — Page to view, edit metadata, revoke, or delete records created by `generate_course_certificate.php:365`, `generate_abacus_vedic_print_pack.php:124`, `generate_manual_certificate_pack.php:254`, `generate_manual_course_certificate.php:219`. *(Done 2026-12-30: `admin/issued_certificates.php` + sidebar link; upload pending check)*
+- [x] **Clear / Reset Marks & Grades** — Add reset/clear button for IT ATC marks (`gyanamindia/admin/print_certificates.php:30`) and Abacus/Vedic grades (`gyanamindia/admin/abacus_vedic_certificates.php:89`). *(Done 2026-12-30; upload pending check)*
 - [ ] **Documents Edit** — Edit description, target audience, or replace uploaded file (`gyanamindia/admin/documents.php:44-93`).
 - [ ] **ATC Enquiries Quick Status** — Wire orphaned `set_status` (`gyanamindia/admin/atc_enquiries.php:180`) as inline row dropdown + add full detail/history view.
 - [ ] **DLC Offices Improvements** — Add DLC detail/view page, quick status toggle, Edit/Delete linked DLC user account, and archive/dependency check before delete (`gyanamindia/admin/dlc_offices.php:57-111`).
