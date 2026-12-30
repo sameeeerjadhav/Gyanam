@@ -86,6 +86,25 @@ function isStrictAbacusVedicAdmission(?string $courseType, ?string $courseName):
     return str_contains($ct, 'abacus') || str_contains($ct, 'vedic');
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['clear_abacus_grade'])) {
+    $admissionId = (int)($_POST['admission_id'] ?? 0);
+    if (!requireValidCsrf('bool')) {
+        $flashErr = 'Invalid or expired security token. Please refresh and try again.';
+    } elseif ($admissionId <= 0) {
+        $flashErr = 'Invalid student.';
+    } else {
+        $pdo->prepare("DELETE FROM admission_abacus_marks WHERE admission_id = ?")->execute([$admissionId]);
+        try {
+            $pdo->prepare("
+                UPDATE issued_certificates
+                SET grade = '', score = 0, lifecycle_status = 'draft'
+                WHERE admission_id = ? AND brand = 'abacus' AND lifecycle_status NOT IN ('printed', 'dispatched')
+            ")->execute([$admissionId]);
+        } catch (Throwable $e) {}
+        $flashOk = 'Grade and score cleared.';
+    }
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_abacus_grade'])) {
     $admissionId = (int)($_POST['admission_id'] ?? 0);
     $grade = trim((string)($_POST['grade'] ?? ''));
@@ -682,6 +701,20 @@ $showPackBar = !$requireAtcOrSearch && $readyCount > 0 && $templateOk;
                                         <input type="hidden" name="q" value="<?= htmlspecialchars($filterQ) ?>">
                                         <button type="submit" class="av-btn" <?= $r['level_ok'] ? '' : 'disabled' ?>>Save grade</button>
                                     </form>
+                                    <?php if ($r['grade'] !== ''): ?>
+                                    <form method="post" style="margin:0" onsubmit="return confirm('Clear grade and score for this student?');">
+                                        <?= csrfField() ?>
+                                        <input type="hidden" name="clear_abacus_grade" value="1">
+                                        <input type="hidden" name="admission_id" value="<?= (int)$r['id'] ?>">
+                                        <input type="hidden" name="atc_id" value="<?= (int)$filterAtcId ?>">
+                                        <input type="hidden" name="stream" value="<?= htmlspecialchars($filterStream) ?>">
+                                        <input type="hidden" name="share" value="<?= htmlspecialchars($filterReady ? '' : $filterShare) ?>">
+                                        <input type="hidden" name="grade_status" value="<?= htmlspecialchars($filterReady ? '' : $filterGrade) ?>">
+                                        <input type="hidden" name="ready" value="<?= $filterReady ? '1' : '' ?>">
+                                        <input type="hidden" name="q" value="<?= htmlspecialchars($filterQ) ?>">
+                                        <button type="submit" class="av-btn ghost" style="color:#be123c;border-color:#fecdd3;background:#fff1f2">Clear</button>
+                                    </form>
+                                    <?php endif; ?>
                                     <?php if ($r['complete'] && $templateOk): ?>
                                         <a class="av-btn ghost" target="_blank" rel="noopener"
                                            href="../atc/generate_abacus_vedic_certificate.php?admission_id=<?= (int)$r['id'] ?>&preview=1">Preview</a>

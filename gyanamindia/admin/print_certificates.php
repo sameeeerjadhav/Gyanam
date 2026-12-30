@@ -27,6 +27,22 @@ ensureAdmissionAtcMarksSchema($pdo);
 
 $flashOk = '';
 $flashErr = '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['clear_atc_marks'])) {
+    $admissionId = (int)($_POST['admission_id'] ?? 0);
+    $returnQs = trim((string)($_POST['return_qs'] ?? ''));
+    if (!requireValidCsrf('bool')) {
+        $flashErr = 'Invalid or expired security token. Please refresh and try again.';
+    } elseif ($admissionId <= 0) {
+        $flashErr = 'Invalid student.';
+    } else {
+        $pdo->prepare("DELETE FROM admission_atc_marks WHERE admission_id = ?")->execute([$admissionId]);
+        $flashOk = 'ATC /60 marks cleared.';
+    }
+    $_SESSION['print_cert_flash'] = ['ok' => $flashOk, 'err' => $flashErr];
+    header('Location: ' . $certPageSelf . ($returnQs !== '' ? ('?' . ltrim($returnQs, '?')) : ''));
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_atc_marks'])) {
     $admissionId = (int)($_POST['admission_id'] ?? 0);
     $marks = (int)($_POST['atc_marks'] ?? -1);
@@ -741,6 +757,7 @@ $returnQs = http_build_query(array_filter([
 
                     <td>
                         <?php if (!empty($s['is_it'])): ?>
+                        <div style="display:flex;align-items:center;gap:.3rem">
                         <form method="post" class="im-inline">
                             <?= csrfField() ?>
                             <input type="hidden" name="save_atc_marks" value="1">
@@ -751,6 +768,16 @@ $returnQs = http_build_query(array_filter([
                                    placeholder="0–60">
                             <button type="submit">Save</button>
                         </form>
+                        <?php if ($s['atc_marks'] !== null): ?>
+                        <form method="post" style="margin:0" onsubmit="return confirm('Clear ATC /60 marks for this student?');">
+                            <?= csrfField() ?>
+                            <input type="hidden" name="clear_atc_marks" value="1">
+                            <input type="hidden" name="admission_id" value="<?= (int)$s['id'] ?>">
+                            <input type="hidden" name="return_qs" value="<?= htmlspecialchars($returnQs) ?>">
+                            <button type="submit" title="Clear ATC marks" style="padding:.32rem .5rem;border:1px solid #fecdd3;border-radius:7px;background:#fff1f2;color:#be123c;font-size:.72rem;font-weight:700;cursor:pointer">Clear</button>
+                        </form>
+                        <?php endif; ?>
+                        </div>
                         <?php else: ?>
                             <span class="atc-tag">N/A</span>
                         <?php endif; ?>
