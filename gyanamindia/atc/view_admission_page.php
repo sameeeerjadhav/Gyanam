@@ -518,9 +518,6 @@ try {
             <div class="conv-section-header">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
                 Course &amp; Fee Details
-                <button type="button" id="btnToggleDiscount" onclick="toggleDiscountEdit()" style="margin-left:auto;display:inline-flex;align-items:center;gap:.35rem;padding:.35rem .8rem;border-radius:8px;border:1.5px solid #c7d2fe;background:#eef2ff;color:#3730a3;font-size:.76rem;font-weight:700;cursor:pointer;font-family:inherit;">
-                    Edit Discount
-                </button>
             </div>
             <div class="conv-section-body">
                 <?php
@@ -528,44 +525,51 @@ try {
                 $vaDiscount   = floatval($admission['discount_amount'] ?? 0);
                 $vaPaidActual = max(floatval($admission['fees_paid'] ?? 0), $totalPaid);
                 $vaMaxDisc    = max(0, $vaCourseFees - $vaPaidActual);
+                $vaNetPayable = max(0, $vaCourseFees - $vaDiscount);
+                $vaPending    = max(0, $vaNetPayable - $vaPaidActual);
                 ?>
-                <form method="POST" action="view_admission_page?admission_id=<?= $admId ?>" id="vaDiscountForm" style="display:none;margin-bottom:1.15rem;padding:1rem 1.15rem;border-radius:12px;border:1.5px solid #fde68a;background:#fffbeb;">
+                <form method="POST" action="view_admission_page?admission_id=<?= $admId ?>" id="vaDiscountForm">
                     <?= csrfField() ?>
                     <input type="hidden" name="action" value="update_discount">
-                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:.85rem;align-items:end;">
+                    <div class="conv-grid">
+                        <?php
+                        field('Course',          $admission['course']);
+                        field('Admission Date',  !empty($admission['admission_date']) ? date('d M Y', strtotime($admission['admission_date'])) : '');
+                        field('Installments',    $admission['installments'] ?? 1);
+                        field('T-Shirt Size',    $admission['uniform_size'] ?? '');
+                        field('Course Fees (₹)', '₹ ' . number_format($vaCourseFees, 0), 'amount');
+                        ?>
                         <div class="conv-field">
-                            <label for="vaDiscountInput">Discount (₹) · max ₹<?= number_format($vaMaxDisc, 0) ?></label>
+                            <label for="vaDiscountInput">Discount (₹)</label>
                             <input type="number" name="discount_amount" id="vaDiscountInput" min="0" max="<?= $vaMaxDisc ?>" step="1" required
                                    value="<?= (float)$vaDiscount ?>"
-                                   style="width:100%;height:40px;padding:0 .8rem;border:1.5px solid #fcd34d;border-radius:8px;font-family:inherit;font-size:.9rem;font-weight:700;color:#0f172a;background:#fff;box-sizing:border-box;"
+                                   style="width:100%;height:38px;padding:0 .85rem;border:1.5px solid #a5b4fc;border-radius:8px;font-family:inherit;font-size:.9rem;font-weight:700;color:#0f172a;background:#fff;box-sizing:border-box;"
                                    oninput="updateVaDiscountPreview()">
                         </div>
                         <div class="conv-field">
-                            <label for="vaDiscountReason">Discount Reason (Optional)</label>
-                            <input type="text" name="discount_reason" id="vaDiscountReason" maxlength="255" placeholder="e.g. Referral, sibling, scholarship…"
+                            <label for="vaDiscountReason">Discount Reason</label>
+                            <input type="text" name="discount_reason" id="vaDiscountReason" maxlength="255" placeholder="Optional reason…"
                                    value="<?= e($admission['discount_reason'] ?? '') ?>"
-                                   style="width:100%;height:40px;padding:0 .8rem;border:1.5px solid #e2e8f0;border-radius:8px;font-family:inherit;font-size:.88rem;color:#0f172a;background:#fff;box-sizing:border-box;">
+                                   style="width:100%;height:38px;padding:0 .85rem;border:1.5px solid #a5b4fc;border-radius:8px;font-family:inherit;font-size:.9rem;font-weight:600;color:#0f172a;background:#fff;box-sizing:border-box;">
                         </div>
-                        <div style="display:flex;gap:.5rem;align-items:center;justify-content:flex-end;">
-                            <button type="button" onclick="toggleDiscountEdit(false)" style="height:40px;padding:0 1rem;border-radius:8px;border:1.5px solid #e2e8f0;background:#fff;color:#475569;font-weight:700;font-size:.82rem;cursor:pointer;font-family:inherit;">Cancel</button>
-                            <button type="submit" style="height:40px;padding:0 1.2rem;border-radius:8px;border:none;background:#d97706;color:#fff;font-weight:700;font-size:.82rem;cursor:pointer;font-family:inherit;">Save Discount</button>
+                        <div class="conv-field">
+                            <label>Net Payable (₹)</label>
+                            <div class="conv-value amount" id="vaNetPayableVal">₹ <?= number_format($vaNetPayable, 0) ?></div>
+                        </div>
+                        <div class="conv-field">
+                            <label>Fees Pending (₹)</label>
+                            <div class="conv-value" id="vaFeesPendingVal">₹ <?= number_format($vaPending, 0) ?></div>
                         </div>
                     </div>
-                    <div id="vaDiscountPreview" style="margin-top:.65rem;font-size:.8rem;font-weight:600;color:#92400e;"></div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-top:1.1rem;padding-top:.9rem;border-top:1px solid #f1f5f9;">
+                        <div id="vaDiscountPreview" style="font-size:.8rem;font-weight:600;color:#64748b;">
+                            Max allowed discount: ₹<?= number_format($vaMaxDisc, 0) ?><?= $vaPaidActual > 0 ? ' (already paid: ₹' . number_format($vaPaidActual, 0) . ')' : '' ?>
+                        </div>
+                        <button type="submit" id="vaSaveDiscountBtn" style="height:40px;padding:0 1.4rem;border-radius:9px;border:none;background:linear-gradient(135deg,#4361ee,#3730a3);color:#fff;font-weight:700;font-size:.86rem;cursor:pointer;font-family:inherit;white-space:nowrap;">
+                            Save Discount
+                        </button>
+                    </div>
                 </form>
-                <div class="conv-grid">
-                    <?php
-                    field('Course',          $admission['course']);
-                    field('Admission Date',  !empty($admission['admission_date']) ? date('d M Y', strtotime($admission['admission_date'])) : '');
-                    field('Installments',    $admission['installments'] ?? 1);
-                    field('T-Shirt Size',    $admission['uniform_size'] ?? '');
-                    field('Course Fees (₹)', '₹ ' . number_format($vaCourseFees, 0), 'amount');
-                    field('Discount (₹)',    '₹ ' . number_format($vaDiscount, 0));
-                    field('Discount Reason', $admission['discount_reason'] ?? '');
-                    field('Net Payable (₹)', '₹ ' . number_format(floatval($admission['net_payable'] ?? 0), 0), 'amount');
-                    field('Fees Pending (₹)','₹ ' . number_format($feesPending, 0));
-                    ?>
-                </div>
             </div>
         </div>
 
@@ -837,33 +841,28 @@ if (photoInput) {
 
 const VA_COURSE_FEES = <?= json_encode((float)($admission['course_fees'] ?? 0)) ?>;
 const VA_PAID_ACTUAL = <?= json_encode((float)max(floatval($admission['fees_paid'] ?? 0), $totalPaid)) ?>;
-function toggleDiscountEdit(forceOpen) {
-    const form = document.getElementById('vaDiscountForm');
-    if (!form) return;
-    const isHidden = form.style.display === 'none' || form.style.display === '';
-    const open = (typeof forceOpen === 'boolean') ? forceOpen : isHidden;
-    form.style.display = open ? 'block' : 'none';
-    if (open) {
-        updateVaDiscountPreview();
-        const inp = document.getElementById('vaDiscountInput');
-        if (inp) inp.focus();
-    }
-}
 function updateVaDiscountPreview() {
     const inp = document.getElementById('vaDiscountInput');
     const out = document.getElementById('vaDiscountPreview');
+    const netEl = document.getElementById('vaNetPayableVal');
+    const penEl = document.getElementById('vaFeesPendingVal');
+    const btn = document.getElementById('vaSaveDiscountBtn');
     if (!inp || !out) return;
     const disc = Math.max(0, parseFloat(inp.value) || 0);
     const maxDisc = Math.max(0, VA_COURSE_FEES - VA_PAID_ACTUAL);
     if (disc > maxDisc) {
         out.textContent = 'Discount cannot exceed ₹' + maxDisc.toLocaleString('en-IN') + ' (already paid: ₹' + VA_PAID_ACTUAL.toLocaleString('en-IN') + ').';
         out.style.color = '#b91c1c';
+        if (btn) btn.disabled = true;
         return;
     }
     const newNet = Math.max(0, VA_COURSE_FEES - disc);
     const newPending = Math.max(0, newNet - VA_PAID_ACTUAL);
-    out.style.color = '#92400e';
-    out.textContent = 'New Net Payable: ₹' + newNet.toLocaleString('en-IN') + ' · New Balance Due: ₹' + newPending.toLocaleString('en-IN');
+    if (netEl) netEl.textContent = '₹ ' + newNet.toLocaleString('en-IN');
+    if (penEl) penEl.textContent = '₹ ' + newPending.toLocaleString('en-IN');
+    out.style.color = '#64748b';
+    out.textContent = 'Max allowed discount: ₹' + maxDisc.toLocaleString('en-IN') + (VA_PAID_ACTUAL > 0 ? ' (already paid: ₹' + VA_PAID_ACTUAL.toLocaleString('en-IN') + ')' : '');
+    if (btn) btn.disabled = false;
 }
 </script>
 </body>
