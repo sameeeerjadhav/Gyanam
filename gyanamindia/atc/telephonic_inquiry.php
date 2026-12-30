@@ -312,6 +312,7 @@ foreach ($counts as $count) {
     <link rel="stylesheet" href="../assets/css/global.css">
     <link rel="stylesheet" href="../assets/css/dashboard.css">
     <link rel="stylesheet" href="../assets/css/management.css">
+    <link rel="stylesheet" href="../assets/css/inquiries.css">
     <link rel="stylesheet" href="../assets/css/notifications.css">
     
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -627,8 +628,8 @@ foreach ($counts as $count) {
             <?php endif; ?>
 
             <?php if ($pageMode === 'add'): ?>
-            <div class="tel-form-card">
-                <form method="POST" class="profile-form" id="telephonicPageForm" style="padding:1.5rem 1.75rem 1.75rem;">
+            <div class="table-card tel-form-card" style="margin-bottom:1rem;">
+                <form method="POST" class="profile-form" id="telephonicPageForm" style="padding:1rem 1.25rem 1.25rem;">
                     <input type="hidden" name="action" value="add_page">
                     <div class="form-section">
                         <div class="form-section-title">
