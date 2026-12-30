@@ -12,6 +12,126 @@ requireLogin(['Admin']);
 $pdo      = getDBConnection();
 $userName = sanitize(getUserName());
 
+// ── Admin AJAX CRUD handlers (all CSRF-protected) ───────────────────────────
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
+    header('Content-Type: application/json');
+    requireValidCsrf('json');
+    $act = trim((string)$_POST['action']);
+    $admId = (int)($_POST['id'] ?? 0);
+    try {
+        if ($act === 'get_student' && $admId > 0) {
+            $st = $pdo->prepare("
+                SELECT a.*, atc.name AS atc_name, dlc.name AS dlc_name
+                FROM admissions a
+                LEFT JOIN atc_centers atc ON atc.id = a.atc_id
+                LEFT JOIN dlc_offices dlc ON dlc.id = atc.dlc_id
+                WHERE a.id = ? LIMIT 1
+            ");
+            $st->execute([$admId]);
+            $row = $st->fetch(PDO::FETCH_ASSOC);
+            if (!$row) { echo json_encode(['success' => false, 'message' => 'Student not found.']); exit; }
+            $payCount = 0;
+            $paySum = 0.0;
+            try {
+                $ps = $pdo->prepare("SELECT COUNT(*), COALESCE(SUM(amount),0) FROM fee_payments WHERE admission_id = ?");
+                $ps->execute([$admId]);
+                [$payCount, $paySum] = $ps->fetch(PDO::FETCH_NUM);
+            } catch (Throwable $e) {}
+            $row['_fee_payment_count'] = (int)$payCount;
+            $row['_fee_payment_sum'] = (float)$paySum;
+            $row['_ho_share_paid'] = admissionHasHoSharePaid($pdo, $admId, (int)($row['atc_id'] ?? 0) ?: null, $row);
+            echo json_encode(['success' => true, 'data' => $row]);
+            exit;
+        }
+        if ($act === 'edit_student' && $admId > 0) {
+            $first = trim((string)($_POST['first_name'] ?? ''));
+            $last  = trim((string)($_POST['last_name'] ?? ''));
+            $course = trim((string)($_POST['course'] ?? ''));
+            $status = trim((string)($_POST['status'] ?? 'Active'));
+            if ($first === '' || $last === '' || $course === '') {
+                echo json_encode(['success' => false, 'message' => 'First name, last name, and course are required.']); exit;
+            }
+            if (!in_array($status, ['Active', 'Inactive', 'Dropped', 'Completed'], true)) {
+                echo json_encode(['success' => false, 'message' => 'Invalid status.']); exit;
+            }
+            $admDate = trim((string)($_POST['admission_date'] ?? ''));
+            $dob = trim((string)($_POST['dob'] ?? ''));
+            $pdo->prepare("
+                UPDATE admissions
+                SET first_name = ?, middle_name = ?, last_name = ?,
+                    father_name = ?, mother_name = ?, dob = ?, gender = ?,
+                    mobile = ?, email = ?, address = ?, city = ?, district = ?, state = ?, pin_code = ?,
+                    course = ?, material_type = ?, material_language = ?, uniform_size = ?,
+                    admission_date = ?, status = ?
+                WHERE id = ?
+            ")->execute([
+                $first,
+                trim((string)($_POST['middle_name'] ?? '')) ?: null,
+                $last,
+                trim((string)($_POST['father_name'] ?? '')) ?: null,
+                trim((string)($_POST['mother_name'] ?? '')) ?: null,
+                preg_match('/^\d{4}-\d{2}-\d{2}$/', $dob) ? $dob : null,
+                trim((string)($_POST['gender'] ?? '')) ?: null,
+                trim((string)($_POST['mobile'] ?? '')) ?: null,
+                trim((string)($_POST['email'] ?? '')) ?: null,
+                trim((string)($_POST['address'] ?? '')) ?: null,
+                trim((string)($_POST['city'] ?? '')) ?: null,
+                trim((string)($_POST['district'] ?? '')) ?: null,
+                trim((string)($_POST['state'] ?? '')) ?: null,
+                trim((string)($_POST['pin_code'] ?? '')) ?: null,
+                $course,
+                trim((string)($_POST['material_type'] ?? '')) ?: null,
+                trim((string)($_POST['material_language'] ?? '')) ?: null,
+                trim((string)($_POST['uniform_size'] ?? '')) ?: null,
+                preg_match('/^\d{4}-\d{2}-\d{2}$/', $admDate) ? $admDate : null,
+                $status,
+                $admId,
+            ]);
+            echo json_encode(['success' => true, 'message' => 'Student updated successfully.']);
+            exit;
+        }
+        if ($act === 'toggle_student_status' && $admId > 0) {
+            $st = $pdo->prepare("SELECT status FROM admissions WHERE id = ? LIMIT 1");
+            $st->execute([$admId]);
+            $cur = $st->fetchColumn();
+            if ($cur === false) { echo json_encode(['success' => false, 'message' => 'Student not found.']); exit; }
+            $next = ($cur === 'Active') ? 'Inactive' : 'Active';
+            $pdo->prepare("UPDATE admissions SET status = ? WHERE id = ?")->execute([$next, $admId]);
+            echo json_encode(['success' => true, 'message' => "Student marked {$next}.", 'status' => $next]);
+            exit;
+        }
+        if ($act === 'delete_student' && $admId > 0) {
+            $st = $pdo->prepare("SELECT id, atc_id, first_name, last_name, ho_share_paid FROM admissions WHERE id = ? LIMIT 1");
+            $st->execute([$admId]);
+            $row = $st->fetch(PDO::FETCH_ASSOC);
+            if (!$row) { echo json_encode(['success' => false, 'message' => 'Student not found.']); exit; }
+            $hoPaid = admissionHasHoSharePaid($pdo, $admId, (int)($row['atc_id'] ?? 0) ?: null, $row);
+            $feeCnt = 0;
+            try {
+                $fs = $pdo->prepare("SELECT COUNT(*) FROM fee_payments WHERE admission_id = ?");
+                $fs->execute([$admId]);
+                $feeCnt = (int)$fs->fetchColumn();
+            } catch (Throwable $e) {}
+            $force = !empty($_POST['force_delete']);
+            if (($hoPaid || $feeCnt > 0) && !$force) {
+                echo json_encode([
+                    'success' => false,
+                    'needs_force' => true,
+                    'message' => 'This student has ' . ($hoPaid ? 'paid HO share' : '') . ($hoPaid && $feeCnt > 0 ? ' and ' : '') . ($feeCnt > 0 ? "{$feeCnt} fee payment(s)" : '') . '. Tick the override confirmation to delete permanently, or deactivate instead.',
+                ]);
+                exit;
+            }
+            $pdo->prepare("DELETE FROM admissions WHERE id = ?")->execute([$admId]);
+            echo json_encode(['success' => true, 'message' => 'Student deleted permanently.']);
+            exit;
+        }
+        echo json_encode(['success' => false, 'message' => 'Unknown action.']);
+    } catch (Throwable $e) {
+        echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+    }
+    exit;
+}
+
 // ── Load filter options ─────────────────────────────────────────────────────
 $dlcOffices = $pdo->query("SELECT id, name FROM dlc_offices WHERE status='Active' ORDER BY name")->fetchAll(PDO::FETCH_ASSOC);
 $atcCenters = $pdo->query("SELECT id, name, dlc_id FROM atc_centers WHERE status='Active' ORDER BY name")->fetchAll(PDO::FETCH_ASSOC);
@@ -29,6 +149,10 @@ $filterDlc    = isset($_GET['dlc_id'])   && $_GET['dlc_id']   !== '' ? (int)$_GE
 $filterAtc    = isset($_GET['atc_id'])   && $_GET['atc_id']   !== '' ? (int)$_GET['atc_id']   : null;
 $filterCourse = isset($_GET['course'])   ? trim((string)$_GET['course']) : '';
 $filterSearch = isset($_GET['search'])   ? trim($_GET['search'])    : '';
+$filterStatus = trim((string)($_GET['status'] ?? 'Active'));
+if (!in_array($filterStatus, ['Active', 'Inactive', 'Dropped', 'Completed', 'All'], true)) {
+    $filterStatus = 'Active';
+}
 
 // If ATC is selected under a DLC, keep only ATCs that belong to that DLC
 if ($filterAtc !== null && $filterDlc !== null) {
@@ -44,7 +168,7 @@ if ($filterAtc !== null && $filterDlc !== null) {
     }
 }
 
-$hasSpecificFilter = $filterDlc !== null || $filterAtc !== null || $filterCourse !== '' || $filterSearch !== '';
+$hasSpecificFilter = $filterDlc !== null || $filterAtc !== null || $filterCourse !== '' || $filterSearch !== '' || $filterStatus !== 'Active';
 $filtered = true; // Always show students (all by default; filters narrow the list)
 
 // ── Fetch students (all by default; filters narrow) ─────────────────────────
@@ -54,8 +178,12 @@ $listError  = '';
 $pager      = paginationMeta(0, paginationParams(25));
 
 if ($filtered) {
-    $where  = ['a.status = ?'];
-    $params = ['Active'];
+    $where  = ['1=1'];
+    $params = [];
+    if ($filterStatus !== 'All') {
+        $where[]  = 'a.status = ?';
+        $params[] = $filterStatus;
+    }
 
     if ($filterDlc !== null) {
         $where[]  = 'atc.dlc_id = ?';
@@ -137,7 +265,7 @@ if ($filtered) {
         $pager = paginationMeta((int)$countStmt->fetchColumn(), paginationParams(25));
         $totalCount = $pager['total'];
 
-        $selectBase = "a.id, a.roll_no,
+        $selectBase = "a.id, a.roll_no, a.status,
                        CONCAT(a.first_name,' ',COALESCE(NULLIF(TRIM(a.middle_name),''),''),' ',a.last_name) AS student_name,
                        a.course, a.admission_date, a.mobile, a.photo,
                        atc.id AS atc_id,
@@ -687,6 +815,15 @@ if ($filtered) {
                             </select>
                         </div>
 
+                        <div class="filter-group">
+                            <label class="filter-label" for="status">Status</label>
+                            <select name="status" id="status" class="filter-select" title="Status" aria-label="Status">
+                                <?php foreach (['Active', 'Inactive', 'Dropped', 'Completed', 'All'] as $stOpt): ?>
+                                    <option value="<?= $stOpt ?>" <?= $filterStatus === $stOpt ? 'selected' : '' ?>><?= $stOpt ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+
                         <div class="filter-group filter-group--search">
                             <label class="filter-label" for="search">Search</label>
                             <input type="search" name="search" id="search" class="filter-input"
@@ -780,6 +917,8 @@ if ($filtered) {
                             <th>Exam</th>
                             <th>Certificate</th>
                             <th>Materials</th>
+                            <th>Status</th>
+                            <th>Actions</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -915,6 +1054,18 @@ if ($filtered) {
                                 </span>
                             <?php endif; ?>
                         </td>
+                        <td>
+                            <?php $stLabel = (string)($s['status'] ?? 'Active'); ?>
+                            <span class="share-badge <?= $stLabel === 'Active' ? 'share-paid' : ($stLabel === 'Completed' ? 'exam-done' : 'share-pending') ?>"><?= htmlspecialchars($stLabel) ?></span>
+                        </td>
+                        <td style="white-space:nowrap">
+                            <div style="display:flex;gap:.3rem;flex-wrap:wrap">
+                                <button type="button" onclick="viewAdminStudent(<?= (int)$s['id'] ?>)" style="padding:.3rem .6rem;border-radius:7px;border:1px solid #e2e8f0;background:#fff;font-size:.73rem;font-weight:700;cursor:pointer;color:#334155">View</button>
+                                <button type="button" onclick="editAdminStudent(<?= (int)$s['id'] ?>)" style="padding:.3rem .6rem;border-radius:7px;border:1px solid #c7d2fe;background:#eef2ff;font-size:.73rem;font-weight:700;cursor:pointer;color:#3730a3">Edit</button>
+                                <button type="button" onclick="toggleAdminStudentStatus(<?= (int)$s['id'] ?>, <?= htmlspecialchars(json_encode($stLabel === 'Active' ? 'Inactive' : 'Active'), ENT_QUOTES, 'UTF-8') ?>)" style="padding:.3rem .6rem;border-radius:7px;border:1px solid <?= $stLabel === 'Active' ? '#fde68a' : '#a7f3d0' ?>;background:<?= $stLabel === 'Active' ? '#fffbeb' : '#ecfdf5' ?>;font-size:.73rem;font-weight:700;cursor:pointer;color:<?= $stLabel === 'Active' ? '#92400e' : '#065f46' ?>"><?= $stLabel === 'Active' ? 'Deactivate' : 'Activate' ?></button>
+                                <button type="button" onclick="openDeleteAdminStudent(<?= (int)$s['id'] ?>, <?= htmlspecialchars(json_encode($name), ENT_QUOTES, 'UTF-8') ?>)" style="padding:.3rem .6rem;border-radius:7px;border:1px solid #fecdd3;background:#fff1f2;font-size:.73rem;font-weight:700;cursor:pointer;color:#be123c">Delete</button>
+                            </div>
+                        </td>
                     </tr>
                     <?php endforeach; ?>
                     </tbody>
@@ -927,7 +1078,157 @@ if ($filtered) {
     </main>
 </div>
 
+<!-- View / Edit / Delete Modals -->
+<div id="stuViewModal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:9999;align-items:center;justify-content:center;padding:1rem">
+    <div style="background:#fff;border-radius:16px;width:min(680px,95vw);max-height:90vh;overflow-y:auto;box-shadow:0 24px 60px rgba(0,0,0,.22)">
+        <div style="padding:1rem 1.35rem;border-bottom:1px solid #e5e7eb;display:flex;justify-content:space-between;align-items:center;background:#fafbfc">
+            <h3 style="margin:0;font-size:1.05rem;font-weight:800" id="svTitle">Student Details</h3>
+            <button type="button" onclick="document.getElementById('stuViewModal').style.display='none'" style="border:none;background:none;font-size:1.2rem;cursor:pointer">✕</button>
+        </div>
+        <div id="svBody" style="padding:1.25rem 1.35rem;font-size:.86rem">Loading…</div>
+    </div>
+</div>
+
+<div id="stuEditModal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:9999;align-items:center;justify-content:center;padding:1rem">
+    <div style="background:#fff;border-radius:16px;width:min(720px,95vw);max-height:92vh;overflow-y:auto;box-shadow:0 24px 60px rgba(0,0,0,.22)">
+        <div style="padding:1rem 1.35rem;border-bottom:1px solid #e5e7eb;display:flex;justify-content:space-between;align-items:center;background:#fafbfc">
+            <h3 style="margin:0;font-size:1.05rem;font-weight:800">Edit Student</h3>
+            <button type="button" onclick="document.getElementById('stuEditModal').style.display='none'" style="border:none;background:none;font-size:1.2rem;cursor:pointer">✕</button>
+        </div>
+        <form id="stuEditForm" style="padding:1.25rem 1.35rem">
+            <input type="hidden" name="id" id="se_id">
+            <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem">
+                <label style="font-size:.74rem;font-weight:700;color:#475569">First Name *<input type="text" name="first_name" id="se_first" required style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">Middle Name<input type="text" name="middle_name" id="se_middle" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">Last Name *<input type="text" name="last_name" id="se_last" required style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">Father Name<input type="text" name="father_name" id="se_father" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">Mother Name<input type="text" name="mother_name" id="se_mother" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">DOB<input type="date" name="dob" id="se_dob" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">Gender<select name="gender" id="se_gender" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"><option value="">—</option><option>Male</option><option>Female</option><option>Other</option></select></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">Mobile<input type="text" name="mobile" id="se_mobile" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">Email<input type="email" name="email" id="se_email" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569;grid-column:1/-1">Course *<input type="text" name="course" id="se_course" required style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">Admission Date<input type="date" name="admission_date" id="se_admdate" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">Material Type<select name="material_type" id="se_mat" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"><option value="">—</option><option>With Material</option><option>Without Material</option></select></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">Material Language<input type="text" name="material_language" id="se_lang" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">Uniform Size<input type="text" name="uniform_size" id="se_size" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">Status<select name="status" id="se_status" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"><option>Active</option><option>Inactive</option><option>Dropped</option><option>Completed</option></select></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">PIN Code<input type="text" name="pin_code" id="se_pin" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569;grid-column:1/-1">Address<input type="text" name="address" id="se_addr" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">City<input type="text" name="city" id="se_city" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">District<input type="text" name="district" id="se_district" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+                <label style="font-size:.74rem;font-weight:700;color:#475569">State<input type="text" name="state" id="se_state" style="width:100%;height:38px;margin-top:.25rem;padding:0 .65rem;border:1.5px solid #e2e8f0;border-radius:8px"></label>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:.5rem;margin-top:1.15rem">
+                <button type="button" onclick="document.getElementById('stuEditModal').style.display='none'" style="padding:.55rem 1.1rem;border:1.5px solid #e2e8f0;border-radius:8px;background:#fff;font-weight:700;cursor:pointer">Cancel</button>
+                <button type="submit" style="padding:.55rem 1.25rem;border:none;border-radius:8px;background:#4f46e5;color:#fff;font-weight:700;cursor:pointer">Save Changes</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div id="stuDelModal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:9999;align-items:center;justify-content:center;padding:1rem">
+    <div style="background:#fff;border-radius:16px;width:min(460px,95vw);overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.22)">
+        <div style="padding:1rem 1.35rem;background:#fff1f2;border-bottom:1px solid #fecdd3;display:flex;justify-content:space-between;align-items:center">
+            <h3 style="margin:0;font-size:1rem;font-weight:800;color:#9f1239">Warning — Delete Student</h3>
+            <button type="button" onclick="document.getElementById('stuDelModal').style.display='none'" style="border:none;background:none;font-size:1.2rem;cursor:pointer">✕</button>
+        </div>
+        <div style="padding:1.2rem 1.35rem;font-size:.86rem">
+            <input type="hidden" id="sd_id">
+            <p style="margin:0 0 .75rem">Delete <strong id="sd_name"></strong> permanently? Prefer <strong>Deactivate</strong> if you want to keep history.</p>
+            <div id="sd_warn" style="display:none;background:#fffbeb;border:1.5px solid #fde68a;border-radius:10px;padding:.75rem;color:#92400e;margin-bottom:.75rem;font-size:.8rem"></div>
+            <label id="sd_force_wrap" style="display:none;align-items:center;gap:.45rem;font-size:.8rem;font-weight:700;color:#be123c;cursor:pointer">
+                <input type="checkbox" id="sd_force"> I confirm permanently deleting this student record
+            </label>
+            <div style="display:flex;justify-content:flex-end;gap:.5rem;margin-top:1rem">
+                <button type="button" onclick="document.getElementById('stuDelModal').style.display='none'" style="padding:.5rem 1rem;border:1.5px solid #e2e8f0;border-radius:8px;background:#fff;font-weight:700;cursor:pointer">Cancel</button>
+                <button type="button" onclick="confirmDeleteAdminStudent()" style="padding:.5rem 1.1rem;border:none;border-radius:8px;background:#e11d48;color:#fff;font-weight:700;cursor:pointer">Delete Student</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<?= csrfScriptTag() ?>
+<script src="../assets/js/csrf.js"></script>
 <script src="../assets/js/dashboard.js"></script>
+<script>
+function stuEsc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function stuFd(obj){
+    const fd=(typeof portalFormData==='function')?portalFormData():new FormData();
+    if(typeof gyanamAppendCsrf==='function') gyanamAppendCsrf(fd);
+    Object.entries(obj||{}).forEach(([k,v])=>fd.append(k,String(v??'')));
+    return fd;
+}
+async function viewAdminStudent(id){
+    const body=document.getElementById('svBody');
+    body.innerHTML='Loading…';
+    document.getElementById('stuViewModal').style.display='flex';
+    const r=await(await fetch('students.php',{method:'POST',body:stuFd({action:'get_student',id})})).json();
+    if(!r.success){body.innerHTML=stuEsc(r.message||'Failed');return;}
+    const s=r.data;
+    document.getElementById('svTitle').textContent=[s.first_name,s.middle_name,s.last_name].filter(Boolean).join(' ');
+    const rows=[
+        ['Reg ID / Roll', (s.registration_id||'—')+' / '+(s.roll_no||'—')],
+        ['Status', s.status||'Active'],
+        ['ATC / DLC', (s.atc_name||'—')+(s.dlc_name?' ('+s.dlc_name+')':'')],
+        ['Course', s.course||'—'],
+        ['Admission Date', s.admission_date||'—'],
+        ['Father / Mother', (s.father_name||'—')+' / '+(s.mother_name||'—')],
+        ['DOB / Gender', (s.dob||'—')+' / '+(s.gender||'—')],
+        ['Mobile / Email', (s.mobile||'—')+' / '+(s.email||'—')],
+        ['Address', [s.address,s.city,s.district,s.state,s.pin_code].filter(Boolean).join(', ')||'—'],
+        ['Material / Lang / Size', [s.material_type,s.material_language,s.uniform_size].filter(Boolean).join(' · ')||'—'],
+        ['Course Fees / Discount / Paid', '₹'+(s.course_fees||0)+' / ₹'+(s.discount_amount||0)+' / ₹'+(s.fees_paid||0)],
+        ['Fee Receipts', (s._fee_payment_count||0)+' (₹'+(s._fee_payment_sum||0)+')'],
+        ['HO Share Paid', s._ho_share_paid?'Yes':'No'],
+    ];
+    body.innerHTML='<div style="display:grid;grid-template-columns:1fr 1fr;gap:.55rem">' +
+        rows.map(([k,v])=>`<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:.5rem .7rem"><div style="font-size:.68rem;font-weight:700;color:#64748b;text-transform:uppercase">${stuEsc(k)}</div><div style="font-weight:700;color:#0f172a;margin-top:.15rem">${stuEsc(v)}</div></div>`).join('') + '</div>';
+}
+async function editAdminStudent(id){
+    const r=await(await fetch('students.php',{method:'POST',body:stuFd({action:'get_student',id})})).json();
+    if(!r.success){alert(r.message||'Could not load student');return;}
+    const s=r.data;
+    const map={se_id:'id',se_first:'first_name',se_middle:'middle_name',se_last:'last_name',se_father:'father_name',se_mother:'mother_name',se_dob:'dob',se_gender:'gender',se_mobile:'mobile',se_email:'email',se_course:'course',se_admdate:'admission_date',se_mat:'material_type',se_lang:'material_language',se_size:'uniform_size',se_status:'status',se_pin:'pin_code',se_addr:'address',se_city:'city',se_district:'district',se_state:'state'};
+    Object.entries(map).forEach(([elId,key])=>{const el=document.getElementById(elId);if(el)el.value=s[key]??'';});
+    document.getElementById('stuEditModal').style.display='flex';
+}
+document.getElementById('stuEditForm')?.addEventListener('submit', async function(e){
+    e.preventDefault();
+    const fd=new FormData(this);
+    if(typeof gyanamAppendCsrf==='function') gyanamAppendCsrf(fd);
+    fd.append('action','edit_student');
+    const r=await(await fetch('students.php',{method:'POST',body:fd})).json();
+    alert(r.message||(r.success?'Updated':'Failed'));
+    if(r.success) location.reload();
+});
+async function toggleAdminStudentStatus(id, nextLabel){
+    if(!confirm('Mark this student as '+nextLabel+'?')) return;
+    const r=await(await fetch('students.php',{method:'POST',body:stuFd({action:'toggle_student_status',id})})).json();
+    alert(r.message||(r.success?'Updated':'Failed'));
+    if(r.success) location.reload();
+}
+function openDeleteAdminStudent(id, name){
+    document.getElementById('sd_id').value=id;
+    document.getElementById('sd_name').textContent=name;
+    document.getElementById('sd_warn').style.display='none';
+    document.getElementById('sd_force_wrap').style.display='none';
+    document.getElementById('sd_force').checked=false;
+    document.getElementById('stuDelModal').style.display='flex';
+}
+async function confirmDeleteAdminStudent(){
+    const id=document.getElementById('sd_id').value;
+    const force=document.getElementById('sd_force').checked?'1':'';
+    const r=await(await fetch('students.php',{method:'POST',body:stuFd({action:'delete_student',id,force_delete:force})})).json();
+    if(r.needs_force){
+        const w=document.getElementById('sd_warn');w.textContent=r.message;w.style.display='block';
+        document.getElementById('sd_force_wrap').style.display='inline-flex';
+        return;
+    }
+    alert(r.message||(r.success?'Deleted':'Failed'));
+    if(r.success) location.reload();
+}
+</script>
 <script>
 /* ── ATC filter by DLC ───────────────────────────────────────────────────── */
 function filterATCByDLC() {
@@ -1078,7 +1379,7 @@ GyanamLiveFilter({
     searchParam: 'search',
     debounceMs: 450,
     allValue: '',
-    reloadSelects: ['#dlc_id', '#atc_id', '#course'],
+    reloadSelects: ['#dlc_id', '#atc_id', '#course', '#status'],
 });
 </script>
 </body>
