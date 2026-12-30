@@ -9,6 +9,82 @@ requireLogin(['Admin']);
 $pdo = getDBConnection();
 $msg = '';
 $msgType = '';
+if (!empty($_SESSION['dlc_pay_flash']) && is_array($_SESSION['dlc_pay_flash'])) {
+    $msg = (string)($_SESSION['dlc_pay_flash']['msg'] ?? '');
+    $msgType = (string)($_SESSION['dlc_pay_flash']['type'] ?? '');
+    unset($_SESSION['dlc_pay_flash']);
+}
+
+// Ensure dlc_share_payments.student_ids column exists (idempotent, backward-compatible)
+try {
+    $col = $pdo->query("SHOW COLUMNS FROM dlc_share_payments LIKE 'student_ids'")->fetch(PDO::FETCH_ASSOC);
+    if (!$col) {
+        $pdo->exec("ALTER TABLE dlc_share_payments ADD COLUMN student_ids LONGTEXT DEFAULT NULL AFTER dlc_id");
+    }
+} catch (Exception $e) {}
+
+// Helper: map admission_id => payment_id for Completed / Pending DLC payouts
+$getDlcPayoutStudentMaps = static function (PDO $pdo, int $dlcId, ?int $excludePaymentId = null): array {
+    $paid = [];
+    $pending = [];
+    try {
+        $sql = "SELECT id, status, student_ids FROM dlc_share_payments WHERE dlc_id = ?";
+        $params = [$dlcId];
+        if ($excludePaymentId && $excludePaymentId > 0) {
+            $sql .= " AND id <> ?";
+            $params[] = $excludePaymentId;
+        }
+        $st = $pdo->prepare($sql);
+        $st->execute($params);
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $ids = json_decode((string)($row['student_ids'] ?? '[]'), true);
+            if (!is_array($ids)) continue;
+            foreach ($ids as $sid) {
+                $sid = (int)$sid;
+                if ($sid <= 0) continue;
+                if (($row['status'] ?? '') === 'Completed') {
+                    $paid[$sid] = (int)$row['id'];
+                } else {
+                    $pending[$sid] = (int)$row['id'];
+                }
+            }
+        }
+    } catch (Exception $e) {}
+    return ['paid' => $paid, 'pending' => $pending];
+};
+
+// Helper: validated proof upload (finfo MIME check + 5 MB cap)
+$saveDlcProofUpload = static function (array $file): array {
+    if (($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+        return ['ok' => true, 'filename' => null];
+    }
+    if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+        return ['ok' => false, 'error' => 'Proof upload failed.'];
+    }
+    $size = (int)($file['size'] ?? 0);
+    if ($size <= 0 || $size > 5 * 1024 * 1024) {
+        return ['ok' => false, 'error' => 'Proof file must be under 5 MB.'];
+    }
+    $finfo = finfo_open(FILEINFO_MIME_TYPE);
+    $mime = $finfo ? (string)finfo_file($finfo, $file['tmp_name']) : '';
+    if ($finfo) finfo_close($finfo);
+    $mimeMap = [
+        'image/jpeg'      => 'jpg',
+        'image/png'       => 'png',
+        'image/webp'      => 'webp',
+        'application/pdf' => 'pdf',
+    ];
+    if (!isset($mimeMap[$mime])) {
+        return ['ok' => false, 'error' => 'Only JPG, PNG, WEBP, or PDF proofs are allowed.'];
+    }
+    $proofDir = __DIR__ . '/../uploads/payment_proofs/';
+    if (!is_dir($proofDir)) @mkdir($proofDir, 0755, true);
+    $fname = 'proof_' . time() . '_' . bin2hex(random_bytes(6)) . '.' . $mimeMap[$mime];
+    if (!move_uploaded_file($file['tmp_name'], $proofDir . $fname)) {
+        return ['ok' => false, 'error' => 'Could not save uploaded proof file.'];
+    }
+    return ['ok' => true, 'filename' => $fname];
+};
 
 // ── Handle POST: record new payment ────────────────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['record_payment'])) {
@@ -18,40 +94,228 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['record_payment'])) {
     } else {
     $dlcId      = (int)($_POST['dlc_id'] ?? 0);
     $amount     = (float)($_POST['amount'] ?? 0);
-    $payDate    = $_POST['payment_date'] ?? '';
+    $payDate    = trim((string)($_POST['payment_date'] ?? ''));
     $payMode    = trim($_POST['payment_mode'] ?? 'Bank Transfer');
     $refNo      = trim($_POST['reference_no'] ?? '');
     $remarks    = trim($_POST['remarks'] ?? '');
-    $status     = in_array($_POST['status'] ?? '', ['Completed','Pending']) ? $_POST['status'] : 'Completed';
+    $status     = in_array($_POST['status'] ?? '', ['Completed','Pending'], true) ? $_POST['status'] : 'Completed';
+    $rawStuIds  = isset($_POST['student_ids']) && is_array($_POST['student_ids']) ? $_POST['student_ids'] : [];
+    $selectedIds = array_values(array_unique(array_filter(array_map('intval', $rawStuIds), static fn($id) => $id > 0)));
+    $allowCustom = !empty($_POST['allow_custom_amount']);
 
-    // Handle proof image upload
-    $proofImage = null;
-    $proofDir   = __DIR__ . '/../uploads/payment_proofs/';
-    if (!is_dir($proofDir)) @mkdir($proofDir, 0777, true);
-    if (isset($_FILES['proof_image']) && $_FILES['proof_image']['error'] === UPLOAD_ERR_OK) {
-        $ext = strtolower(pathinfo($_FILES['proof_image']['name'], PATHINFO_EXTENSION));
-        if (in_array($ext, ['jpg','jpeg','png','webp','pdf'])) {
-            $fname = 'proof_' . time() . '_' . uniqid() . '.' . $ext;
-            if (move_uploaded_file($_FILES['proof_image']['tmp_name'], $proofDir . $fname)) {
-                $proofImage = $fname;
+    // Validate selected students against DLC's HO-share-paid eligible students
+    $storedStudentIds = null;
+    if ($dlcId > 0) {
+        $calcChk = calculateDlcShareSummary($pdo, $dlcId, true);
+        $eligibleMap = [];
+        foreach ($calcChk['students'] as $es) {
+            $eligibleMap[(int)$es['id']] = (float)$es['dlc_share'];
+        }
+        $maps = $getDlcPayoutStudentMaps($pdo, $dlcId, null);
+
+        if (!empty($selectedIds)) {
+            $calcTotal = 0.0;
+            foreach ($selectedIds as $sid) {
+                if (!isset($eligibleMap[$sid])) {
+                    $msg = "Student admission #{$sid} is not eligible for this DLC payout.";
+                    $msgType = 'error';
+                    break;
+                }
+                if ($status === 'Completed' && isset($maps['paid'][$sid])) {
+                    $msg = "Student admission #{$sid} is already paid in DLC payment #{$maps['paid'][$sid]}.";
+                    $msgType = 'error';
+                    break;
+                }
+                $calcTotal += $eligibleMap[$sid];
+            }
+            if ($msgType !== 'error') {
+                $storedStudentIds = json_encode($selectedIds);
+                if (!$allowCustom && $calcTotal > 0) {
+                    $amount = round($calcTotal, 2);
+                }
+            }
+        } elseif (!$allowCustom) {
+            $hasUnpaid = false;
+            foreach (array_keys($eligibleMap) as $eid) {
+                if (!isset($maps['paid'][$eid])) { $hasUnpaid = true; break; }
+            }
+            if ($hasUnpaid) {
+                $msg = 'Select at least one student to pay (or tick "Custom lump-sum amount").';
+                $msgType = 'error';
             }
         }
     }
 
-    if ($dlcId && $amount > 0 && $payDate) {
-        try {
-            $stmt = $pdo->prepare("INSERT INTO dlc_share_payments (dlc_id, amount, payment_date, payment_mode, reference_no, remarks, status, proof_image) VALUES (?,?,?,?,?,?,?,?)");
-            $stmt->execute([$dlcId, $amount, $payDate, $payMode, $refNo, $remarks, $status, $proofImage]);
-            $msg = 'Payment recorded successfully!';
-            $msgType = 'success';
-        } catch (Exception $e) {
-            $msg = 'Error recording payment: ' . $e->getMessage();
+    $proofImage = null;
+    if ($msgType !== 'error' && isset($_FILES['proof_image']) && is_array($_FILES['proof_image'])) {
+        $up = $saveDlcProofUpload($_FILES['proof_image']);
+        if (!$up['ok']) {
+            $msg = $up['error'];
+            $msgType = 'error';
+        } else {
+            $proofImage = $up['filename'];
+        }
+    }
+
+    if ($msgType !== 'error') {
+        if ($dlcId && $amount > 0 && preg_match('/^\d{4}-\d{2}-\d{2}$/', $payDate)) {
+            try {
+                $stmt = $pdo->prepare("INSERT INTO dlc_share_payments (dlc_id, student_ids, amount, payment_date, payment_mode, reference_no, remarks, status, proof_image) VALUES (?,?,?,?,?,?,?,?,?)");
+                $stmt->execute([$dlcId, $storedStudentIds, $amount, $payDate, $payMode, $refNo, $remarks, $status, $proofImage]);
+                $_SESSION['dlc_pay_flash'] = [
+                    'type' => 'success',
+                    'msg'  => 'Payment recorded successfully!' . ($selectedIds ? ' (' . count($selectedIds) . ' student' . (count($selectedIds) === 1 ? '' : 's') . ')' : ''),
+                ];
+                header('Location: dlc_share_payments.php?history=' . $dlcId);
+                exit;
+            } catch (Exception $e) {
+                $msg = 'Error recording payment: ' . $e->getMessage();
+                $msgType = 'error';
+            }
+        } else {
+            $msg = 'Please fill all required fields (DLC, Amount, Date).';
             $msgType = 'error';
         }
-    } else {
-        $msg = 'Please fill all required fields (DLC, Amount, Date).';
-        $msgType = 'error';
     }
+    }
+}
+
+// ── Handle POST: edit existing payment ─────────────────────────────────────
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['edit_payment'])) {
+    if (!requireValidCsrf('bool')) {
+        $msg = 'Invalid or expired security token. Please refresh and try again.';
+        $msgType = 'error';
+    } else {
+        $pid     = (int)($_POST['payment_id'] ?? 0);
+        $amount  = (float)($_POST['amount'] ?? 0);
+        $payDate = trim((string)($_POST['payment_date'] ?? ''));
+        $payMode = trim((string)($_POST['payment_mode'] ?? 'Bank Transfer'));
+        $refNo   = trim((string)($_POST['reference_no'] ?? ''));
+        $remarks = trim((string)($_POST['remarks'] ?? ''));
+        $status  = in_array($_POST['status'] ?? '', ['Completed', 'Pending'], true) ? $_POST['status'] : 'Completed';
+
+        $curStmt = $pdo->prepare("SELECT * FROM dlc_share_payments WHERE id = ? LIMIT 1");
+        $curStmt->execute([$pid]);
+        $cur = $curStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$cur || $amount <= 0 || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $payDate)) {
+            $msg = 'Valid payment, amount, and date are required.';
+            $msgType = 'error';
+        } else {
+            $dlcIdEdit = (int)$cur['dlc_id'];
+            $storedStudentIds = $cur['student_ids'] ?? null;
+            $hasStudentField = !empty($_POST['student_ids_present']);
+            $uploadOk = true;
+            if ($hasStudentField) {
+                $rawIds = isset($_POST['student_ids']) && is_array($_POST['student_ids']) ? $_POST['student_ids'] : [];
+                $selIds = array_values(array_unique(array_filter(array_map('intval', $rawIds), static fn($id) => $id > 0)));
+                $calcChk = calculateDlcShareSummary($pdo, $dlcIdEdit, true);
+                $eligibleMap = [];
+                foreach ($calcChk['students'] as $es) {
+                    $eligibleMap[(int)$es['id']] = (float)$es['dlc_share'];
+                }
+                $maps = $getDlcPayoutStudentMaps($pdo, $dlcIdEdit, $pid);
+                foreach ($selIds as $sid) {
+                    if (!isset($eligibleMap[$sid])) {
+                        $msg = "Student admission #{$sid} is not eligible for this DLC.";
+                        $msgType = 'error';
+                        $uploadOk = false;
+                        break;
+                    }
+                    if ($status === 'Completed' && isset($maps['paid'][$sid])) {
+                        $msg = "Student admission #{$sid} is already paid in DLC payment #{$maps['paid'][$sid]}.";
+                        $msgType = 'error';
+                        $uploadOk = false;
+                        break;
+                    }
+                }
+                if ($uploadOk) {
+                    $storedStudentIds = !empty($selIds) ? json_encode($selIds) : null;
+                }
+            }
+
+            $newProof = $cur['proof_image'] ?? null;
+            $removeProof = !empty($_POST['remove_proof']);
+            if ($uploadOk && isset($_FILES['proof_image']) && is_array($_FILES['proof_image']) && ($_FILES['proof_image']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+                $up = $saveDlcProofUpload($_FILES['proof_image']);
+                if (!$up['ok']) {
+                    $msg = $up['error'];
+                    $msgType = 'error';
+                    $uploadOk = false;
+                } else {
+                    if (!empty($newProof)) {
+                        @unlink(__DIR__ . '/../uploads/payment_proofs/' . basename((string)$newProof));
+                    }
+                    $newProof = $up['filename'];
+                }
+            } elseif ($uploadOk && $removeProof && !empty($newProof)) {
+                @unlink(__DIR__ . '/../uploads/payment_proofs/' . basename((string)$newProof));
+                $newProof = null;
+            }
+            if ($uploadOk) {
+                try {
+                    $pdo->prepare("
+                        UPDATE dlc_share_payments
+                        SET student_ids = ?, amount = ?, payment_date = ?, payment_mode = ?, reference_no = ?, remarks = ?, status = ?, proof_image = ?
+                        WHERE id = ?
+                    ")->execute([$storedStudentIds, $amount, $payDate, $payMode, $refNo, $remarks, $status, $newProof, $pid]);
+                    $_SESSION['dlc_pay_flash'] = [
+                        'type' => 'success',
+                        'msg'  => 'DLC payment updated successfully!',
+                    ];
+                    header('Location: dlc_share_payments.php?history=' . $dlcIdEdit);
+                    exit;
+                } catch (Exception $e) {
+                    $msg = 'Error updating payment: ' . $e->getMessage();
+                    $msgType = 'error';
+                }
+            }
+        }
+    }
+}
+
+// ── Handle POST: toggle Pending <-> Completed ──────────────────────────────
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['toggle_status'])) {
+    if (!requireValidCsrf('bool')) {
+        $msg = 'Invalid or expired security token. Please refresh and try again.';
+        $msgType = 'error';
+    } else {
+        $pid = (int)($_POST['payment_id'] ?? 0);
+        $cur = $pdo->prepare("SELECT status FROM dlc_share_payments WHERE id = ? LIMIT 1");
+        $cur->execute([$pid]);
+        $curStatus = $cur->fetchColumn();
+        if ($curStatus === false) {
+            $msg = 'Payment record not found.';
+            $msgType = 'error';
+        } else {
+            $next = ($curStatus === 'Completed') ? 'Pending' : 'Completed';
+            $pdo->prepare("UPDATE dlc_share_payments SET status = ? WHERE id = ?")->execute([$next, $pid]);
+            $msg = "Payment marked as {$next}.";
+            $msgType = 'success';
+        }
+    }
+}
+
+// ── Handle POST: delete payment ────────────────────────────────────────────
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_payment'])) {
+    if (!requireValidCsrf('bool')) {
+        $msg = 'Invalid or expired security token. Please refresh and try again.';
+        $msgType = 'error';
+    } else {
+        $pid = (int)($_POST['payment_id'] ?? 0);
+        $cur = $pdo->prepare("SELECT proof_image FROM dlc_share_payments WHERE id = ? LIMIT 1");
+        $cur->execute([$pid]);
+        $row = $cur->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            $msg = 'Payment record not found.';
+            $msgType = 'error';
+        } else {
+            $pdo->prepare("DELETE FROM dlc_share_payments WHERE id = ?")->execute([$pid]);
+            if (!empty($row['proof_image'])) {
+                @unlink(__DIR__ . '/../uploads/payment_proofs/' . basename((string)$row['proof_image']));
+            }
+            $msg = 'DLC payment deleted.';
+            $msgType = 'success';
+        }
     }
 }
 
@@ -72,16 +336,46 @@ try {
     $dlcs = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (Exception $e) {}
 
-// Enrich each DLC with per-student calculated due / pending
+// Enrich each DLC with per-student calculated due / pending + payout student map for picker
 $grandDue = 0;
 $grandPending = 0;
+$dlcStudentsByDlc = [];
+$dlcStudentNameMap = [];
 foreach ($dlcs as &$d) {
-    $calc = calculateDlcShareSummary($pdo, (int)$d['id']);
+    $did = (int)$d['id'];
+    $calc = calculateDlcShareSummary($pdo, $did);
+    $maps = $getDlcPayoutStudentMaps($pdo, $did, null);
     $d['share_due']      = $calc['due'];
     $d['share_pending']  = $calc['pending'];
     $d['share_students'] = $calc['student_count'];
+    $d['payout_paid_map']    = $maps['paid'];
+    $d['payout_pending_map'] = $maps['pending'];
     $grandDue     += $calc['due'];
     $grandPending += $calc['pending'];
+
+    $dlcStudentsByDlc[$did] = [];
+    foreach ($calc['students'] as $s) {
+        $sid = (int)$s['id'];
+        $fmtName = formatPersonNameTitleCase((string)$s['student_name']);
+        $dlcStudentNameMap[$sid] = [
+            'name' => $fmtName,
+            'roll_no' => (string)($s['roll_no'] ?? ''),
+            'course' => (string)($s['course'] ?? ''),
+            'atc_name' => (string)($s['atc_name'] ?? ''),
+            'share' => (float)$s['dlc_share'],
+        ];
+        $dlcStudentsByDlc[$did][] = [
+            'id'         => $sid,
+            'name'       => $fmtName,
+            'roll_no'    => (string)($s['roll_no'] ?? ''),
+            'reg_id'     => (string)($s['registration_id'] ?? ''),
+            'atc_name'   => (string)($s['atc_name'] ?? ''),
+            'course'     => (string)($s['course'] ?? ''),
+            'dlc_share'  => (float)$s['dlc_share'],
+            'paid_by'    => $maps['paid'][$sid] ?? 0,
+            'pending_by' => $maps['pending'][$sid] ?? 0,
+        ];
+    }
 }
 unset($d);
 
@@ -103,14 +397,58 @@ $stuDlcId = (int)($_GET['students'] ?? 0);
 $stuRows  = [];
 $stuDlcName = '';
 $stuSummary = null;
+$stuPaidMap = [];
+$stuPendingMap = [];
 if ($stuDlcId) {
     $stuSummary = calculateDlcShareSummary($pdo, $stuDlcId);
     $stuRows = $stuSummary['students'];
+    $sMaps = $getDlcPayoutStudentMaps($pdo, $stuDlcId, null);
+    $stuPaidMap = $sMaps['paid'];
+    $stuPendingMap = $sMaps['pending'];
     foreach ($dlcs as $d) {
         if ((int)$d['id'] === $stuDlcId) {
             $stuDlcName = $d['name'];
             break;
         }
+    }
+}
+
+// ── Full-page Record (?record=dlc_id) or Edit (?edit=payment_id) mode ──────
+$recordDlcId = (int)($_GET['record'] ?? 0);
+$editPayId   = (int)($_GET['edit'] ?? 0);
+$formMode    = ''; // '' | 'record' | 'edit'
+$formDlc     = null;
+$formPayment = null;
+$formStudents = [];
+$formSelectedIds = [];
+
+if ($editPayId > 0) {
+    $epSt = $pdo->prepare("SELECT * FROM dlc_share_payments WHERE id = ? LIMIT 1");
+    $epSt->execute([$editPayId]);
+    $formPayment = $epSt->fetch(PDO::FETCH_ASSOC) ?: null;
+    if ($formPayment) {
+        $formMode = 'edit';
+        $did = (int)$formPayment['dlc_id'];
+        foreach ($dlcs as $d) {
+            if ((int)$d['id'] === $did) { $formDlc = $d; break; }
+        }
+        $formStudents = $dlcStudentsByDlc[$did] ?? [];
+        $dec = json_decode((string)($formPayment['student_ids'] ?? '[]'), true);
+        $formSelectedIds = is_array($dec) ? array_map('intval', $dec) : [];
+    } else {
+        $msg = 'Payment record not found.';
+        $msgType = 'error';
+    }
+} elseif ($recordDlcId > 0) {
+    foreach ($dlcs as $d) {
+        if ((int)$d['id'] === $recordDlcId) { $formDlc = $d; break; }
+    }
+    if ($formDlc) {
+        $formMode = 'record';
+        $formStudents = $dlcStudentsByDlc[$recordDlcId] ?? [];
+    } else {
+        $msg = 'DLC office not found.';
+        $msgType = 'error';
     }
 }
 ?>
@@ -256,6 +594,212 @@ if ($stuDlcId) {
     </div>
     <?php endif; ?>
 
+<?php if ($formMode === 'record' || $formMode === 'edit'):
+    $isEditForm = ($formMode === 'edit');
+    $fDlcId = (int)($formDlc['id'] ?? ($formPayment['dlc_id'] ?? 0));
+    $fDlcName = (string)($formDlc['name'] ?? 'DLC');
+    $fSelectedSet = array_fill_keys($formSelectedIds, true);
+    $fCurPayId = $isEditForm ? (int)$formPayment['id'] : 0;
+    $fAmount = $isEditForm ? number_format((float)$formPayment['amount'], 2, '.', '') : '';
+    $fDate = $isEditForm ? date('Y-m-d', strtotime($formPayment['payment_date'])) : date('Y-m-d');
+    $fMode = $isEditForm ? (string)($formPayment['payment_mode'] ?? 'Bank Transfer') : 'Bank Transfer';
+    $fStatus = $isEditForm ? (string)($formPayment['status'] ?? 'Completed') : 'Completed';
+    $fRef = $isEditForm ? (string)($formPayment['reference_no'] ?? '') : '';
+    $fRemarks = $isEditForm ? (string)($formPayment['remarks'] ?? '') : '';
+    $fHasProof = $isEditForm && !empty($formPayment['proof_image']);
+    $fProofFile = $fHasProof ? (string)$formPayment['proof_image'] : '';
+    $fBackUrl = $isEditForm ? ('dlc_share_payments.php?history=' . $fDlcId) : 'dlc_share_payments.php';
+    $fHasEligible = !empty($formStudents);
+    $fAutoStartCustom = (!$isEditForm && !$fHasEligible);
+?>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1.15rem">
+      <div>
+        <h3 style="margin:0;font-size:1.25rem;font-weight:800;color:var(--text-primary)">
+          <?= $isEditForm ? ('Edit DLC Payment #' . $fCurPayId) : 'Record HO → DLC Payment' ?>
+        </h3>
+        <p style="margin:.2rem 0 0;font-size:.82rem;color:var(--text-secondary)">
+          <?= htmlspecialchars($fDlcName) ?>
+          <?php if ($formDlc): ?>
+            · Due &#8377;<?= number_format((float)$formDlc['share_due'], 0) ?>
+            · Paid &#8377;<?= number_format((float)$formDlc['total_paid'], 0) ?>
+            · Pending &#8377;<?= number_format((float)$formDlc['share_pending'], 0) ?>
+          <?php endif; ?>
+        </p>
+      </div>
+      <div style="display:flex;gap:.5rem;flex-wrap:wrap">
+        <?php if ($formDlc && !empty($formDlc['account_no'])): ?>
+          <button type="button" class="btn btn-outline" onclick='showBankModal(<?= htmlspecialchars(json_encode([
+            "name" => $formDlc["name"],
+            "bank_name" => $formDlc["bank_name"] ?? "",
+            "account_holder" => $formDlc["account_holder"] ?? "",
+            "account_no" => $formDlc["account_no"] ?? "",
+            "ifsc_code" => $formDlc["ifsc_code"] ?? "",
+            "upi_id" => $formDlc["upi_id"] ?? "",
+          ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE), ENT_QUOTES, "UTF-8") ?>)'>View Bank Info</button>
+        <?php endif; ?>
+        <a href="<?= htmlspecialchars($fBackUrl) ?>" class="btn btn-outline">← Back</a>
+      </div>
+    </div>
+
+    <form method="POST" enctype="multipart/form-data" id="dlcFullForm">
+      <?= csrfField() ?>
+      <?php if ($isEditForm): ?>
+        <input type="hidden" name="edit_payment" value="1">
+        <input type="hidden" name="payment_id" value="<?= $fCurPayId ?>">
+        <input type="hidden" name="student_ids_present" value="1">
+      <?php else: ?>
+        <input type="hidden" name="record_payment" value="1">
+        <input type="hidden" name="dlc_id" value="<?= $fDlcId ?>">
+      <?php endif; ?>
+
+      <!-- Card 1: Student Selection -->
+      <div class="mc">
+        <div class="summary-bar" style="justify-content:space-between">
+          <div>
+            <div style="font-weight:800;font-size:.95rem;color:var(--text-primary)">1. Select Students to Pay</div>
+            <div style="font-size:.75rem;color:var(--text-secondary);margin-top:.15rem">Only students whose ATC has already paid HO share are listed.</div>
+          </div>
+          <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
+            <input type="search" id="stuPickSearch" class="fc" placeholder="Search student, roll, ATC…" style="width:220px;padding:.42rem .75rem;font-size:.8rem" oninput="filterDlcFullStudents()">
+            <button type="button" class="btn btn-outline btn-sm" onclick="toggleDlcFullStudents(true)">Select Unpaid</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="toggleDlcFullStudents(false)">Clear</button>
+            <?php if ($isEditForm): ?>
+              <button type="button" class="btn btn-primary btn-sm" onclick="recalcDlcFullAmount(true)">Recalc Amount</button>
+            <?php endif; ?>
+          </div>
+        </div>
+        <div style="overflow-x:auto">
+          <table class="dtable" id="dlcFullStuTable">
+            <thead>
+              <tr>
+                <th style="width:44px"></th>
+                <th>#</th>
+                <th>Student</th>
+                <th>Roll / Reg</th>
+                <th>ATC Center</th>
+                <th>Course</th>
+                <th>DLC Share</th>
+                <th>Payout Status</th>
+              </tr>
+            </thead>
+            <tbody>
+            <?php if (empty($formStudents)): ?>
+              <tr><td colspan="8" style="text-align:center;padding:2.5rem;color:var(--text-secondary)">No HO-share-paid eligible students found for this DLC yet.</td></tr>
+            <?php else: $sn = 0; foreach ($formStudents as $fs): $sn++;
+              $fsid = (int)$fs['id'];
+              $paidOther = ((int)$fs['paid_by'] > 0 && (int)$fs['paid_by'] !== $fCurPayId);
+              $pendOther = ((int)$fs['pending_by'] > 0 && (int)$fs['pending_by'] !== $fCurPayId);
+              $isChecked = $isEditForm ? isset($fSelectedSet[$fsid]) : (!$fs['paid_by'] && !$fs['pending_by']);
+              $blob = strtolower(trim($fs['name'] . ' ' . $fs['roll_no'] . ' ' . $fs['reg_id'] . ' ' . $fs['atc_name'] . ' ' . $fs['course']));
+            ?>
+              <tr class="dlc-stu-pick-row" data-search="<?= htmlspecialchars($blob, ENT_QUOTES, 'UTF-8') ?>" style="<?= $paidOther ? 'opacity:.55' : '' ?>">
+                <td>
+                  <input type="checkbox" class="dlc-full-cb" name="student_ids[]" value="<?= $fsid ?>" data-share="<?= (float)$fs['dlc_share'] ?>" <?= $isChecked ? 'checked' : '' ?> <?= $paidOther ? 'disabled' : '' ?> onchange="recalcDlcFullAmount(<?= $isEditForm ? 'false' : 'true' ?>)" style="width:17px;height:17px;accent-color:var(--ind);cursor:<?= $paidOther ? 'not-allowed' : 'pointer' ?>">
+                </td>
+                <td style="color:var(--text-secondary)"><?= $sn ?></td>
+                <td style="font-weight:700"><?= htmlspecialchars($fs['name']) ?></td>
+                <td style="font-family:var(--mono);font-size:.78rem">
+                  <?= htmlspecialchars($fs['roll_no']) ?>
+                  <?php if ($fs['reg_id'] !== ''): ?><div style="color:var(--text-secondary)"><?= htmlspecialchars($fs['reg_id']) ?></div><?php endif; ?>
+                </td>
+                <td><?= htmlspecialchars($fs['atc_name']) ?></td>
+                <td><?= htmlspecialchars($fs['course']) ?></td>
+                <td class="amt">&#8377;<?= number_format((float)$fs['dlc_share'], 0) ?></td>
+                <td>
+                  <?php if ($paidOther): ?>
+                    <span class="badge done"><span class="badge-dot"></span>Paid #<?= (int)$fs['paid_by'] ?></span>
+                  <?php elseif ($pendOther): ?>
+                    <span class="badge pend"><span class="badge-dot"></span>Pending #<?= (int)$fs['pending_by'] ?></span>
+                  <?php elseif ($isEditForm && isset($fSelectedSet[$fsid])): ?>
+                    <span class="badge done"><span class="badge-dot"></span>In this payout</span>
+                  <?php else: ?>
+                    <span class="badge none">Unpaid</span>
+                  <?php endif; ?>
+                </td>
+              </tr>
+            <?php endforeach; endif; ?>
+            </tbody>
+          </table>
+        </div>
+        <div class="summary-bar" style="justify-content:space-between;border-top:1px solid var(--border-color);border-bottom:none">
+          <div id="dlcFullSelSummary" style="font-weight:800;font-size:.9rem;color:var(--ind)">0 student(s) selected · &#8377;0</div>
+          <?php if (!$isEditForm): ?>
+          <label style="display:inline-flex;align-items:center;gap:.4rem;font-size:.82rem;font-weight:600;color:var(--text-secondary);cursor:pointer">
+            <input type="checkbox" name="allow_custom_amount" id="dlcFullAllowCustom" value="1" <?= $fAutoStartCustom ? 'checked' : '' ?> onchange="onDlcFullCustomToggle()"> Custom lump-sum amount (manual override)
+          </label>
+          <?php endif; ?>
+        </div>
+      </div>
+
+      <!-- Card 2: Payment Details & Proof -->
+      <div class="mc">
+        <div class="summary-bar">
+          <div style="font-weight:800;font-size:.95rem;color:var(--text-primary)">2. Payment Details &amp; Proof</div>
+        </div>
+        <div style="padding:1.35rem 1.4rem">
+          <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem">
+            <div class="fg">
+              <label class="fl" for="dlcFullAmount">Amount (₹) *</label>
+              <input type="number" id="dlcFullAmount" name="amount" class="fc" min="0.01" step="0.01" value="<?= htmlspecialchars($fAmount) ?>" required <?= (!$isEditForm && !$fAutoStartCustom) ? 'readonly style="background:#f1f5f9;font-family:var(--mono);font-weight:800;color:var(--em-dk)"' : 'style="font-family:var(--mono);font-weight:800;color:var(--em-dk)"' ?>>
+            </div>
+            <div class="fg">
+              <label class="fl" for="dlcFullDate">Payment Date *</label>
+              <input type="date" id="dlcFullDate" name="payment_date" class="fc" value="<?= htmlspecialchars($fDate) ?>" required>
+            </div>
+            <div class="fg">
+              <label class="fl" for="dlcFullMode">Payment Mode</label>
+              <select id="dlcFullMode" name="payment_mode" class="fc">
+                <?php foreach (['Bank Transfer','UPI','NEFT','RTGS','IMPS','Cheque','Cash'] as $pm): ?>
+                  <option <?= $fMode === $pm ? 'selected' : '' ?>><?= $pm ?></option>
+                <?php endforeach; ?>
+              </select>
+            </div>
+            <div class="fg">
+              <label class="fl" for="dlcFullStatus">Status</label>
+              <select id="dlcFullStatus" name="status" class="fc">
+                <option value="Completed" <?= $fStatus === 'Completed' ? 'selected' : '' ?>>Completed</option>
+                <option value="Pending" <?= $fStatus === 'Pending' ? 'selected' : '' ?>>Pending</option>
+              </select>
+            </div>
+            <div class="fg">
+              <label class="fl" for="dlcFullRef">Reference / UTR No.</label>
+              <input type="text" id="dlcFullRef" name="reference_no" class="fc" value="<?= htmlspecialchars($fRef) ?>" placeholder="Transaction / UTR ID">
+            </div>
+            <div class="fg">
+              <label class="fl" for="dlcFullRemarks">Remarks</label>
+              <input type="text" id="dlcFullRemarks" name="remarks" class="fc" value="<?= htmlspecialchars($fRemarks) ?>" placeholder="Optional note">
+            </div>
+          </div>
+
+          <div class="fg" style="margin-top:1.1rem">
+            <label class="fl">Payment Proof <span style="color:#94a3b8;font-weight:500;text-transform:none">(screenshot/receipt — optional, JPG/PNG/WEBP/PDF, max 5 MB)</span></label>
+            <div class="proof-drop" id="proofDrop">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--ind)"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <p>Click or drag &amp; drop screenshot / receipt here</p>
+              <input type="file" name="proof_image" id="proofFile" accept="image/jpeg,image/png,image/webp,application/pdf">
+            </div>
+            <img id="proofPreview" class="proof-preview" alt="Proof preview" style="max-width:340px">
+            <?php if ($fHasProof): ?>
+              <div style="display:flex;align-items:center;gap:1rem;margin-top:.65rem;flex-wrap:wrap">
+                <a href="../uploads/payment_proofs/<?= rawurlencode($fProofFile) ?>" target="_blank" rel="noopener" class="btn btn-outline btn-sm">View Current Proof</a>
+                <label style="display:inline-flex;align-items:center;gap:.35rem;font-size:.8rem;color:#be123c;cursor:pointer">
+                  <input type="checkbox" name="remove_proof" value="1"> Remove existing proof file
+                </label>
+              </div>
+            <?php endif; ?>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;margin-top:1.4rem;padding-top:1.1rem;border-top:1px solid var(--border-color)">
+            <a href="<?= htmlspecialchars($fBackUrl) ?>" class="btn btn-outline" style="padding:.72rem 1.25rem">Cancel</a>
+            <button type="submit" class="btn btn-primary" style="padding:.78rem 1.75rem;font-size:.88rem">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              <?= $isEditForm ? 'Save Changes' : 'Save Payment Record' ?>
+            </button>
+          </div>
+        </div>
+      </div>
+    </form>
+<?php else: ?>
 <?php
 // Summary stats
 $totalDLCs        = count($dlcs);
@@ -344,10 +888,10 @@ $grandTotal       = array_sum(array_column($dlcs, 'total_paid'));
                   Bank Info
                 </button>
                 <?php endif; ?>
-                <button class="btn btn-primary btn-sm" onclick='openPayModal(<?= (int)$d["id"] ?>, <?= htmlspecialchars(json_encode($d["name"])) ?>, <?= (float)$d["share_pending"] ?>)'>
+                <a href="dlc_share_payments.php?record=<?= (int)$d['id'] ?>" class="btn btn-primary btn-sm">
                   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                   Record Payment
-                </button>
+                </a>
                 <a href="dlc_share_payments.php?students=<?= (int)$d['id'] ?>" class="btn btn-outline btn-sm">Per student</a>
                 <?php if ($d['payment_count'] > 0): ?>
                 <a href="dlc_share_payments.php?history=<?= $d['id'] ?>" class="btn btn-outline btn-sm">
@@ -392,13 +936,14 @@ $grandTotal       = array_sum(array_column($dlcs, 'total_paid'));
               <th>Course</th>
               <th>Material</th>
               <th>DLC Share</th>
+              <th>Payout Status</th>
               <th>Admitted</th>
             </tr>
           </thead>
           <tbody>
             <?php if (empty($stuRows)): ?>
-              <tr><td colspan="8" style="text-align:center;padding:2rem;color:var(--text-secondary)">No HO-share-paid students with DLC share yet for this DLC.</td></tr>
-            <?php else: $n=0; foreach ($stuRows as $s): $n++; ?>
+              <tr><td colspan="9" style="text-align:center;padding:2rem;color:var(--text-secondary)">No HO-share-paid students with DLC share yet for this DLC.</td></tr>
+            <?php else: $n=0; foreach ($stuRows as $s): $n++; $sid = (int)$s['id']; ?>
               <tr>
                 <td><?= $n ?></td>
                 <td style="font-weight:700"><?= htmlspecialchars(formatPersonNameTitleCase((string)$s['student_name'])) ?></td>
@@ -410,6 +955,15 @@ $grandTotal       = array_sum(array_column($dlcs, 'total_paid'));
                 <td><?= htmlspecialchars($s['course']) ?></td>
                 <td><?= htmlspecialchars($s['material_type'] ?: '—') ?></td>
                 <td class="amt">&#8377;<?= number_format((float)$s['dlc_share'], 0) ?></td>
+                <td>
+                  <?php if (isset($stuPaidMap[$sid])): ?>
+                    <span class="badge done"><span class="badge-dot"></span>Paid #<?= (int)$stuPaidMap[$sid] ?></span>
+                  <?php elseif (isset($stuPendingMap[$sid])): ?>
+                    <span class="badge pend"><span class="badge-dot"></span>Pending #<?= (int)$stuPendingMap[$sid] ?></span>
+                  <?php else: ?>
+                    <span class="badge none">Unpaid</span>
+                  <?php endif; ?>
+                </td>
                 <td><?= $s['admission_date'] ? date('d M Y', strtotime($s['admission_date'])) : '—' ?></td>
               </tr>
             <?php endforeach; endif; ?>
@@ -434,24 +988,64 @@ $grandTotal       = array_sum(array_column($dlcs, 'total_paid'));
       </div>
       <div style="overflow-x:auto">
         <table class="hist-table">
-          <thead><tr><th>#</th><th>Date</th><th>Amount</th><th>Mode</th><th>Reference / UTR</th><th>Remarks</th><th>Proof</th><th>Status</th></tr></thead>
+          <thead><tr><th>#</th><th>Date</th><th>Students</th><th>Amount</th><th>Mode</th><th>Reference / UTR</th><th>Remarks</th><th>Proof</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>
-          <?php foreach ($history as $i => $h): ?>
+          <?php foreach ($history as $i => $h):
+            $hStuIds = json_decode((string)($h['student_ids'] ?? '[]'), true);
+            $hStuIds = is_array($hStuIds) ? array_values(array_map('intval', $hStuIds)) : [];
+            $hStuTooltip = [];
+            foreach ($hStuIds as $hsid) {
+              if (isset($dlcStudentNameMap[$hsid])) {
+                $hStuTooltip[] = $dlcStudentNameMap[$hsid]['name'] . ' (₹' . number_format($dlcStudentNameMap[$hsid]['share'], 0) . ')';
+              }
+            }
+          ?>
           <tr>
             <td style="color:var(--text-secondary)"><?= $i+1 ?></td>
             <td style="font-weight:600"><?= date('d M Y', strtotime($h['payment_date'])) ?></td>
+            <td>
+              <?php if (!empty($hStuIds)): ?>
+                <span class="badge done" title="<?= htmlspecialchars(implode(', ', $hStuTooltip), ENT_QUOTES, 'UTF-8') ?>" style="cursor:help"><?= count($hStuIds) ?> student<?= count($hStuIds)===1?'':'s' ?></span>
+              <?php else: ?>
+                <span class="badge none">Manual</span>
+              <?php endif; ?>
+            </td>
             <td class="amt">&#8377;<?= number_format($h['amount'], 2) ?></td>
             <td><?= htmlspecialchars($h['payment_mode']) ?></td>
             <td class="ref"><?= htmlspecialchars($h['reference_no'] ?? '—') ?></td>
             <td style="color:var(--text-secondary)"><?= htmlspecialchars($h['remarks'] ?? '—') ?></td>
             <td>
               <?php if (!empty($h['proof_image'])): ?>
+              <?php $proofExt = strtolower(pathinfo((string)$h['proof_image'], PATHINFO_EXTENSION)); ?>
+              <?php if ($proofExt === 'pdf'): ?>
+              <a href="../uploads/payment_proofs/<?= rawurlencode($h['proof_image']) ?>" target="_blank" rel="noopener" class="btn btn-outline btn-sm">PDF</a>
+              <?php else: ?>
               <img src="../uploads/payment_proofs/<?= htmlspecialchars($h['proof_image']) ?>" class="proof-thumb" onclick="openLightbox(this.src)" title="Click to enlarge">
+              <?php endif; ?>
               <?php else: ?>
               <span style="color:#ccc;font-size:.75rem">—</span>
               <?php endif; ?>
             </td>
-            <td><span class="badge <?= $h['status']==='Completed'?'done':'pend' ?>"><span class="badge-dot"></span><?= $h['status'] ?></span></td>
+            <td><span class="badge <?= $h['status']==='Completed'?'done':'pend' ?>"><span class="badge-dot"></span><?= htmlspecialchars($h['status']) ?></span></td>
+            <td style="white-space:nowrap">
+              <div style="display:flex;gap:.35rem;flex-wrap:wrap">
+                <form method="POST" style="display:inline;margin:0">
+                  <?= csrfField() ?>
+                  <input type="hidden" name="toggle_status" value="1">
+                  <input type="hidden" name="payment_id" value="<?= (int)$h['id'] ?>">
+                  <button type="submit" class="btn btn-outline btn-sm" title="<?= $h['status']==='Completed' ? 'Mark Pending' : 'Mark Completed' ?>">
+                    <?= $h['status']==='Completed' ? 'Mark Pending' : 'Mark Completed' ?>
+                  </button>
+                </form>
+                <a href="dlc_share_payments.php?edit=<?= (int)$h['id'] ?>" class="btn btn-outline btn-sm">Edit</a>
+                <form method="POST" style="display:inline;margin:0" onsubmit="return confirm('Delete this DLC payment record of ₹<?= number_format((float)$h['amount'], 2) ?>?');">
+                  <?= csrfField() ?>
+                  <input type="hidden" name="delete_payment" value="1">
+                  <input type="hidden" name="payment_id" value="<?= (int)$h['id'] ?>">
+                  <button type="submit" class="btn btn-outline btn-sm" style="color:#be123c;border-color:#fecdd3">Delete</button>
+                </form>
+              </div>
+            </td>
           </tr>
           <?php endforeach; ?>
           </tbody>
@@ -459,6 +1053,7 @@ $grandTotal       = array_sum(array_column($dlcs, 'total_paid'));
       </div>
     </div>
     <?php endif; ?>
+<?php endif; /* end overview vs full-page record/edit */ ?>
 
   </div><!-- /page-content -->
 </main>
@@ -480,80 +1075,6 @@ $grandTotal       = array_sum(array_column($dlcs, 'total_paid'));
   </div>
 </div>
 
-<!-- ── Record Payment Modal ── -->
-<div class="modal-overlay" id="payModal">
-  <div class="modal-box">
-    <div class="modal-head">
-      <div>
-        <div class="modal-head-title">Record HO → DLC Payment</div>
-        <div class="modal-head-sub" id="payModalDlcName"></div>
-      </div>
-      <button class="modal-close" onclick="closePayModal()">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
-    </div>
-    <div class="modal-body">
-      <form method="POST" enctype="multipart/form-data">
-        <?= csrfField() ?>
-        <input type="hidden" name="record_payment" value="1">
-        <input type="hidden" name="dlc_id" id="payDlcId">
-        <div class="form-grid">
-          <div class="fg">
-            <label class="fl" for="amount">Amount (₹) *</label>
-            <input type="number" id="amount" name="amount" class="fc" min="1" step="0.01" placeholder="e.g. 5000" required>
-          </div>
-          <div class="fg">
-            <label class="fl" for="payment_date">Payment Date *</label>
-            <input type="date" id="payment_date" name="payment_date" class="fc" value="<?= date('Y-m-d') ?>" required>
-          </div>
-          <div class="fg">
-            <label class="fl" for="payment_mode">Payment Mode</label>
-            <select id="payment_mode" name="payment_mode" class="fc">
-              <option>Bank Transfer</option>
-              <option>UPI</option>
-              <option>NEFT</option>
-              <option>RTGS</option>
-              <option>IMPS</option>
-              <option>Cheque</option>
-              <option>Cash</option>
-            </select>
-          </div>
-          <div class="fg">
-            <label class="fl" for="status">Status</label>
-            <select id="status" name="status" class="fc">
-              <option value="Completed">Completed</option>
-              <option value="Pending">Pending</option>
-            </select>
-          </div>
-          <div class="fg">
-            <label class="fl" for="reference_no">Reference / UTR No.</label>
-            <input type="text" id="reference_no" name="reference_no" class="fc" placeholder="Transaction / UTR ID">
-          </div>
-          <div class="fg">
-            <label class="fl" for="remarks">Remarks</label>
-            <input type="text" id="remarks" name="remarks" class="fc" placeholder="Optional note">
-          </div>
-          <!-- Payment Proof Image -->
-          <div class="fg full">
-            <label class="fl">Payment Proof <span style="color:#94a3b8;font-weight:500;text-transform:none">(screenshot/receipt — optional)</span></label>
-            <div class="proof-drop" id="proofDrop">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--ind)"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-              <p>Click or drag &amp; drop screenshot / receipt here</p>
-              <p style="font-size:.68rem;color:#b0b8cc">JPG, PNG, WEBP, PDF accepted</p>
-              <input type="file" name="proof_image" id="proofFile" accept="image/jpeg,image/png,image/webp,application/pdf">
-            </div>
-            <img id="proofPreview" class="proof-preview" alt="Proof preview">
-          </div>
-        </div>
-        <button type="submit" class="btn btn-primary" style="margin-top:1.1rem;width:100%;justify-content:center;padding:.82rem">
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-          Save Payment Record
-        </button>
-      </form>
-    </div>
-  </div>
-</div>
-
 <script src="../assets/js/dashboard.js"></script>
 <script>
 function showBankModal(d) {
@@ -568,55 +1089,81 @@ function showBankModal(d) {
     document.getElementById('bankModalBody').innerHTML = rows.map(([l,v]) =>
         `<div class="bank-row">
           <span class="bank-row-label">${l}</span>
-          <span class="bank-row-value${v==='—'?' na':''}">${v}</span>
+          <span class="bank-row-value${v==='—'?' na':''}">${String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}</span>
         </div>`).join('');
     document.getElementById('bankModal').classList.add('open');
 }
 function closeBankModal() { document.getElementById('bankModal').classList.remove('open'); }
+document.getElementById('bankModal').addEventListener('click', e => { if (e.target.id === 'bankModal') closeBankModal(); });
 
-function openPayModal(id, name, pendingAmount) {
-    document.getElementById('payDlcId').value = id;
-    document.getElementById('payModalDlcName').textContent = name;
-    const amt = document.querySelector('#payModal input[name="amount"]');
-    if (amt && pendingAmount && pendingAmount > 0) {
-        amt.value = Math.round(pendingAmount);
+// ── Full-page Record / Edit student picker controls ──
+function recalcDlcFullAmount(updateInput) {
+    const sumEl = document.getElementById('dlcFullSelSummary');
+    if (!sumEl) return;
+    let count = 0, total = 0;
+    document.querySelectorAll('.dlc-full-cb:checked').forEach(cb => {
+        count++;
+        total += parseFloat(cb.dataset.share || '0') || 0;
+    });
+    sumEl.textContent = `${count} student(s) selected · ₹${total.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+    const customEl = document.getElementById('dlcFullAllowCustom');
+    const amtEl = document.getElementById('dlcFullAmount');
+    if (updateInput && amtEl && (!customEl || !customEl.checked)) {
+        amtEl.value = total > 0 ? total.toFixed(2) : '';
     }
-    // Reset proof preview
-    document.getElementById('proofPreview').style.display = 'none';
-    document.getElementById('proofPreview').src = '';
-    document.getElementById('proofFile').value = '';
-    document.getElementById('payModal').classList.add('open');
 }
-function closePayModal() { document.getElementById('payModal').classList.remove('open'); }
 
-// Close on overlay click
-['bankModal','payModal'].forEach(id => {
-    const el = document.getElementById(id);
-    el.addEventListener('click', e => { if (e.target === el) el.classList.remove('open'); });
-});
+function toggleDlcFullStudents(selectAll) {
+    document.querySelectorAll('.dlc-stu-pick-row').forEach(row => {
+        if (row.style.display === 'none') return;
+        const cb = row.querySelector('.dlc-full-cb:not(:disabled)');
+        if (cb) cb.checked = !!selectAll;
+    });
+    recalcDlcFullAmount(<?= $formMode === 'edit' ? 'false' : 'true' ?>);
+}
 
-// Proof image preview
+function onDlcFullCustomToggle() {
+    const customEl = document.getElementById('dlcFullAllowCustom');
+    const amtEl = document.getElementById('dlcFullAmount');
+    if (!customEl || !amtEl) return;
+    amtEl.readOnly = !customEl.checked;
+    amtEl.style.background = customEl.checked ? '#fafbfc' : '#f1f5f9';
+    if (!customEl.checked) recalcDlcFullAmount(true);
+}
+
+function filterDlcFullStudents() {
+    const q = (document.getElementById('stuPickSearch')?.value || '').trim().toLowerCase();
+    document.querySelectorAll('.dlc-stu-pick-row').forEach(row => {
+        row.style.display = (!q || (row.dataset.search || '').includes(q)) ? '' : 'none';
+    });
+}
+
+// Initialise summary on full-page load
+recalcDlcFullAmount(<?= $formMode === 'record' ? 'true' : 'false' ?>);
+
+// Proof image preview (present only on full-page Record/Edit)
 const proofFile    = document.getElementById('proofFile');
 const proofPreview = document.getElementById('proofPreview');
 const proofDrop    = document.getElementById('proofDrop');
-
-proofFile.addEventListener('change', function() {
-    const file = this.files[0];
-    if (file && file.type.startsWith('image/')) {
-        const reader = new FileReader();
-        reader.onload = e => { proofPreview.src = e.target.result; proofPreview.style.display = 'block'; };
-        reader.readAsDataURL(file);
-    } else {
-        proofPreview.style.display = 'none';
-    }
-});
-proofDrop.addEventListener('dragover',  e => { e.preventDefault(); proofDrop.classList.add('drag-over'); });
-proofDrop.addEventListener('dragleave', () => proofDrop.classList.remove('drag-over'));
-proofDrop.addEventListener('drop', e => {
-    e.preventDefault(); proofDrop.classList.remove('drag-over');
-    const file = e.dataTransfer.files[0];
-    if (file) { proofFile.files = e.dataTransfer.files; proofFile.dispatchEvent(new Event('change')); }
-});
+if (proofFile && proofPreview && proofDrop) {
+    proofFile.addEventListener('change', function() {
+        const file = this.files[0];
+        if (file && file.type.startsWith('image/')) {
+            const reader = new FileReader();
+            reader.onload = e => { proofPreview.src = e.target.result; proofPreview.style.display = 'block'; };
+            reader.readAsDataURL(file);
+        } else {
+            proofPreview.style.display = 'none';
+        }
+    });
+    proofDrop.addEventListener('dragover',  e => { e.preventDefault(); proofDrop.classList.add('drag-over'); });
+    proofDrop.addEventListener('dragleave', () => proofDrop.classList.remove('drag-over'));
+    proofDrop.addEventListener('drop', e => {
+        e.preventDefault(); proofDrop.classList.remove('drag-over');
+        const file = e.dataTransfer.files[0];
+        if (file) { proofFile.files = e.dataTransfer.files; proofFile.dispatchEvent(new Event('change')); }
+    });
+}
 
 // Lightbox
 const lb = Object.assign(document.createElement('div'), {className:'lb-overlay'});
