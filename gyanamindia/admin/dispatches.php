@@ -21,6 +21,7 @@ ensureInventoryTables($pdo);
 // ── AJAX handlers ────────────────────────────────────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     header('Content-Type: application/json');
+    requireValidCsrf('json');
     try {
         switch ($_POST['action']) {
 
@@ -175,9 +176,121 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 
             // ── Update dispatch status ──
             case 'update_status':
+                $newStatus = trim((string)($_POST['status'] ?? ''));
+                if (!in_array($newStatus, ['Pending', 'Dispatched', 'Delivered'], true)) {
+                    echo json_encode(['success' => false, 'message' => 'Invalid status']);
+                    exit;
+                }
                 $stmt = $pdo->prepare("UPDATE material_dispatches SET status = ? WHERE id = ?");
-                $stmt->execute([$_POST['status'], (int)$_POST['id']]);
+                $stmt->execute([$newStatus, (int)$_POST['id']]);
                 echo json_encode(['success' => true, 'message' => 'Status updated']);
+                exit;
+
+            // ── Edit dispatch metadata ──
+            case 'edit_dispatch':
+                $dispPK       = (int)($_POST['id'] ?? 0);
+                $postalSvc    = trim((string)($_POST['postal_service'] ?? ''));
+                $trackingId   = trim((string)($_POST['tracking_id'] ?? ''));
+                $dispatchDate = trim((string)($_POST['dispatch_date'] ?? ''));
+                $notes        = trim((string)($_POST['notes'] ?? ''));
+                $status       = trim((string)($_POST['status'] ?? 'Dispatched'));
+                if (!$dispPK || $postalSvc === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $dispatchDate)) {
+                    echo json_encode(['success' => false, 'message' => 'Dispatch ID, postal service, and valid date are required']);
+                    exit;
+                }
+                if (!in_array($status, ['Pending', 'Dispatched', 'Delivered'], true)) {
+                    echo json_encode(['success' => false, 'message' => 'Invalid status']);
+                    exit;
+                }
+                $upd = $pdo->prepare("
+                    UPDATE material_dispatches
+                    SET postal_service = ?, tracking_id = ?, dispatch_date = ?, notes = ?, status = ?
+                    WHERE id = ?
+                ");
+                $upd->execute([$postalSvc, $trackingId !== '' ? $trackingId : null, $dispatchDate, $notes !== '' ? $notes : null, $status, $dispPK]);
+                echo json_encode(['success' => true, 'message' => 'Dispatch updated']);
+                exit;
+
+            // ── Cancel / delete dispatch with inventory & certificate rollback ──
+            case 'cancel_dispatch':
+                $dispPK = (int)($_POST['id'] ?? 0);
+                if (!$dispPK) {
+                    echo json_encode(['success' => false, 'message' => 'Dispatch ID required']);
+                    exit;
+                }
+                $pdo->beginTransaction();
+                $dStmt = $pdo->prepare("SELECT id, dispatch_id, atc_id FROM material_dispatches WHERE id = ? FOR UPDATE");
+                $dStmt->execute([$dispPK]);
+                $dRow = $dStmt->fetch(PDO::FETCH_ASSOC);
+                if (!$dRow) {
+                    $pdo->rollBack();
+                    echo json_encode(['success' => false, 'message' => 'Dispatch not found']);
+                    exit;
+                }
+
+                $itemsStmt = $pdo->prepare("SELECT id, admission_id, item_type, inventory_item_id, quantity, status FROM dispatch_items WHERE dispatch_id = ?");
+                $itemsStmt->execute([$dispPK]);
+                $dItems = $itemsStmt->fetchAll(PDO::FETCH_ASSOC);
+
+                $restoredQty = 0;
+                $affectedInvIds = [];
+                $itemIds = [];
+                foreach ($dItems as $it) {
+                    $itemIds[] = (int)$it['id'];
+                    if (($it['status'] ?? '') === 'Dispatched' && !empty($it['inventory_item_id'])) {
+                        $iid = (int)$it['inventory_item_id'];
+                        $qty = max(1, (int)($it['quantity'] ?? 1));
+                        $pdo->prepare("UPDATE inventory_items SET current_stock = current_stock + ? WHERE id = ?")->execute([$qty, $iid]);
+                        $restoredQty += $qty;
+                        $affectedInvIds[$iid] = true;
+                    }
+                }
+
+                // Remove inventory transactions tied to this dispatch and recompute running balances
+                try {
+                    $txInvStmt = $pdo->prepare("SELECT DISTINCT item_id FROM inventory_transactions WHERE dispatch_id = ?");
+                    $txInvStmt->execute([$dispPK]);
+                    foreach ($txInvStmt->fetchAll(PDO::FETCH_COLUMN) as $tid) {
+                        $affectedInvIds[(int)$tid] = true;
+                    }
+                    $pdo->prepare("DELETE FROM inventory_transactions WHERE dispatch_id = ?")->execute([$dispPK]);
+                    foreach (array_keys($affectedInvIds) as $iid) {
+                        $balStmt = $pdo->prepare("SELECT id, quantity FROM inventory_transactions WHERE item_id = ? ORDER BY created_at ASC, id ASC");
+                        $balStmt->execute([$iid]);
+                        $running = 0;
+                        $updBal = $pdo->prepare("UPDATE inventory_transactions SET running_balance = ? WHERE id = ?");
+                        foreach ($balStmt->fetchAll(PDO::FETCH_ASSOC) as $tr) {
+                            $running += (int)$tr['quantity'];
+                            $updBal->execute([$running, (int)$tr['id']]);
+                        }
+                    }
+                } catch (Exception $e) { /* non-fatal if optional column differs */ }
+
+                // Revert certificate dispatch lifecycle back to printed
+                if (!empty($itemIds)) {
+                    try {
+                        $ph = implode(',', array_fill(0, count($itemIds), '?'));
+                        $pdo->prepare("
+                            UPDATE issued_certificates
+                            SET lifecycle_status = 'printed',
+                                dispatch_item_id = NULL,
+                                dispatched_at = NULL,
+                                dispatched_by_user_id = NULL
+                            WHERE dispatch_item_id IN ($ph) AND lifecycle_status = 'dispatched'
+                        ")->execute($itemIds);
+                    } catch (Throwable $e) { /* non-fatal */ }
+                }
+
+                try { $pdo->prepare("DELETE FROM dispatch_complaints WHERE dispatch_id = ?")->execute([$dispPK]); } catch (Exception $e) {}
+                $pdo->prepare("DELETE FROM material_dispatch_students WHERE dispatch_id = ?")->execute([$dispPK]);
+                $pdo->prepare("DELETE FROM dispatch_items WHERE dispatch_id = ?")->execute([$dispPK]);
+                $pdo->prepare("DELETE FROM material_dispatches WHERE id = ?")->execute([$dispPK]);
+                $pdo->commit();
+
+                echo json_encode([
+                    'success' => true,
+                    'message' => "Dispatch {$dRow['dispatch_id']} cancelled and removed. Restored {$restoredQty} stock unit(s) and returned items to pending.",
+                ]);
                 exit;
 
             // ── Get dispatch details (per-item breakdown) ──
@@ -274,11 +387,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 
             // ── Resolve complaint ──
             case 'resolve_complaint':
-                $cid = (int)$_POST['complaint_id'];
-                $response = trim($_POST['response'] ?? '');
-                $newStatus = $_POST['new_status'] ?? 'Resolved';
-                $pdo->prepare("UPDATE dispatch_complaints SET status = ?, admin_response = ?, resolved_at = NOW() WHERE id = ?")
-                    ->execute([$newStatus, $response, $cid]);
+                $cid = (int)($_POST['complaint_id'] ?? 0);
+                $response = trim((string)($_POST['response'] ?? ''));
+                $newStatus = trim((string)($_POST['new_status'] ?? 'Resolved'));
+                if (!$cid || !in_array($newStatus, ['Pending', 'Resolved', 'Rejected'], true)) {
+                    echo json_encode(['success' => false, 'message' => 'Invalid complaint or status']);
+                    exit;
+                }
+                if ($newStatus === 'Pending') {
+                    $pdo->prepare("UPDATE dispatch_complaints SET status = ?, admin_response = ?, resolved_at = NULL WHERE id = ?")
+                        ->execute([$newStatus, $response, $cid]);
+                } else {
+                    $pdo->prepare("UPDATE dispatch_complaints SET status = ?, admin_response = ?, resolved_at = NOW() WHERE id = ?")
+                        ->execute([$newStatus, $response, $cid]);
+                }
                 echo json_encode(['success' => true, 'message' => 'Complaint updated']);
                 exit;
 
@@ -315,6 +437,26 @@ try {
         FROM dispatch_items GROUP BY dispatch_id
     ")->fetchAll(PDO::FETCH_ASSOC);
     foreach ($diCounts as $dc) { $dispatchItemCounts[$dc['dispatch_id']] = $dc; }
+} catch (Exception $e) {}
+
+// Fetch complaint counts per dispatch
+$complaintCounts = [];
+$totalPendingComplaints = 0;
+try {
+    $ccRows = $pdo->query("
+        SELECT dispatch_id,
+               COUNT(*) AS total_cnt,
+               SUM(CASE WHEN status = 'Pending' THEN 1 ELSE 0 END) AS pending_cnt
+        FROM dispatch_complaints
+        GROUP BY dispatch_id
+    ")->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($ccRows as $cc) {
+        $complaintCounts[(int)$cc['dispatch_id']] = [
+            'total'   => (int)$cc['total_cnt'],
+            'pending' => (int)$cc['pending_cnt'],
+        ];
+        $totalPendingComplaints += (int)$cc['pending_cnt'];
+    }
 } catch (Exception $e) {}
 
 // Fetch ATC list
@@ -438,8 +580,21 @@ try {
     .badge-dispatched { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
     .badge-delivered { background: var(--emerald-soft); color: var(--emerald-dark); border: 1px solid #a7f3d0; }
     .badge-pending { background: var(--amber-soft); color: var(--amber-dark); border: 1px solid #fde68a; }
+    .status-sel { border: 1.5px solid var(--border); border-radius: 99px; padding: .32rem .8rem; font-size: .76rem; font-weight: 700; cursor: pointer; font-family: var(--font); transition: all .15s; outline: none; }
+    .status-sel option { background: #fff; color: #111827; font-weight: 600; }
+    .status-sel.st-pending { background: #fffbeb; color: #92400e; border-color: #fde68a; }
+    .status-sel.st-dispatched { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+    .status-sel.st-delivered { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+    .req-pager { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; padding: .75rem 1.25rem; border-top: 1.5px solid var(--border); background: var(--surface-2); }
+    .req-pager-info { font-size: .78rem; color: var(--text-3); font-weight: 600; }
+    .req-pager-info strong { color: var(--text); font-weight: 800; }
+    .req-pager-controls { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
+    .req-pager-btn { min-width: 32px; height: 32px; padding: 0 .6rem; border-radius: 8px; border: 1.5px solid var(--border); background: #fff; color: var(--text-2); font-size: .76rem; font-weight: 700; cursor: pointer; font-family: var(--font); }
+    .req-pager-btn:hover:not(:disabled):not(.active) { border-color: #a5b4fc; background: #eef2ff; color: #3730a3; }
+    .req-pager-btn.active { background: var(--brand); border-color: var(--brand); color: #fff; cursor: default; }
+    .req-pager-btn:disabled { opacity: .42; cursor: not-allowed; }
     .items-pills { display: flex; gap: .4rem; flex-wrap: wrap; }
-    .items-pill { padding: .2rem .55rem; border-radius: 6px; font-size: .7rem; font-weight: 700; }
+    .items-pill { padding: .2rem .55rem; border-radius: 6px; font-size: .7rem; font-weight: 700; white-space: nowrap; }
     .items-pill.green { background: var(--emerald-soft); color: var(--emerald-dark); }
     .items-pill.amber { background: var(--amber-soft); color: var(--amber-dark); }
     .req-chip { display:inline-flex; align-items:center; gap:.35rem; padding:.28rem .65rem; border-radius:8px; font-size:.75rem; font-weight:700; border:1px solid var(--border); background:#f8fafc; color:var(--text); max-width:100%; }
@@ -572,7 +727,7 @@ try {
                     <div style="padding:1.25rem;color:var(--text-3);font-size:.85rem">No pending course kits. All With Material students are fully dispatched, or courses still need material items assigned.</div>
                 <?php else: ?>
                     <div style="overflow-x:auto">
-                    <table class="tbl">
+                    <table class="tbl" id="atcReqTable">
                         <thead>
                             <tr>
                                 <th>ATC</th>
@@ -581,9 +736,9 @@ try {
                                 <th></th>
                             </tr>
                         </thead>
-                        <tbody>
+                        <tbody id="atcReqBody">
                         <?php foreach ($atcMaterialReport as $ar): ?>
-                            <tr>
+                            <tr class="atc-req-row">
                                 <td style="font-weight:800;color:var(--text)"><?= htmlspecialchars($ar['atc_name']) ?></td>
                                 <td style="font-family:var(--mono);font-weight:700"><?= (int)$ar['student_count'] ?></td>
                                 <td>
@@ -604,6 +759,12 @@ try {
                         </tbody>
                     </table>
                     </div>
+                    <?php if (count($atcMaterialReport) > 5): ?>
+                    <div class="req-pager" id="atcReqPager">
+                        <div class="req-pager-info" id="atcReqPagerInfo"></div>
+                        <div class="req-pager-controls" id="atcReqPagerControls"></div>
+                    </div>
+                    <?php endif; ?>
                 <?php endif; ?>
             </div>
 
@@ -719,7 +880,7 @@ try {
                     <tr data-atc="<?= $d['atc_id'] ?>" data-status="<?= $d['status'] ?>" data-date="<?= htmlspecialchars(date('Y-m-d', strtotime($d['dispatch_date'] ?: ($d['created_at'] ?? 'now')))) ?>">
                         <td><span class="dispatch-id"><?= htmlspecialchars($d['dispatch_id']) ?></span></td>
                         <td><?= htmlspecialchars($d['atc_name']) ?></td>
-                        <td><strong><?= $d['student_count'] ?></strong> student(s)</td>
+                        <td style="white-space:nowrap"><strong><?= $d['student_count'] ?></strong> student(s)</td>
                         <td>
                             <?php if ($totalItems !== null): ?>
                             <div class="items-pills">
@@ -734,13 +895,34 @@ try {
                         <td><?= $d['tracking_id'] ? '<code style="font-size:.78rem;background:var(--surface-3);padding:.2rem .4rem;border-radius:4px">'.htmlspecialchars($d['tracking_id']).'</code>' : '—' ?></td>
                         <td><?= date('d M Y', strtotime($d['dispatch_date'])) ?></td>
                         <td>
-                            <select class="status-sel" data-id="<?= $d['id'] ?>" style="border:1.5px solid var(--border);border-radius:8px;padding:.3rem .6rem;font-size:.78rem;font-weight:700;cursor:pointer;font-family:var(--font)" onchange="updateStatus(this)">
-                                <option <?= $d['status']==='Dispatched'?'selected':'' ?>>Dispatched</option>
-                                <option <?= $d['status']==='Delivered'?'selected':'' ?>>Delivered</option>
+                            <?php
+                                $stVal = (string)($d['status'] ?? 'Dispatched');
+                                $stCls = $stVal === 'Delivered' ? 'st-delivered' : ($stVal === 'Pending' ? 'st-pending' : 'st-dispatched');
+                            ?>
+                            <select class="status-sel <?= $stCls ?>" data-id="<?= $d['id'] ?>" data-prev="<?= htmlspecialchars($stVal, ENT_QUOTES, 'UTF-8') ?>" onchange="updateStatus(this)">
+                                <option value="Pending" <?= $stVal==='Pending'?'selected':'' ?>>Pending</option>
+                                <option value="Dispatched" <?= $stVal==='Dispatched'?'selected':'' ?>>Dispatched</option>
+                                <option value="Delivered" <?= $stVal==='Delivered'?'selected':'' ?>>Delivered</option>
                             </select>
                         </td>
-                        <td>
-                            <button class="btn btn-secondary btn-sm" onclick="viewDetails(<?= $d['id'] ?>, '<?= htmlspecialchars($d['dispatch_id']) ?>')">View Details</button>
+                        <td style="white-space:nowrap">
+                            <?php $cc = $complaintCounts[(int)$d['id']] ?? ['total' => 0, 'pending' => 0]; ?>
+                            <div style="display:flex;gap:.35rem;flex-wrap:wrap;justify-content:flex-end">
+                                <button class="btn btn-secondary btn-sm" onclick="viewDetails(<?= (int)$d['id'] ?>, <?= htmlspecialchars(json_encode($d['dispatch_id']), ENT_QUOTES, 'UTF-8') ?>)">Details</button>
+                                <button class="btn btn-secondary btn-sm" style="<?= $cc['pending'] > 0 ? 'background:#fff1f2;border-color:#fecdd3;color:#be123c' : ($cc['total'] > 0 ? 'background:#eff6ff;border-color:#bfdbfe;color:#1d4ed8' : '') ?>" onclick="viewComplaints(<?= (int)$d['id'] ?>, <?= htmlspecialchars(json_encode($d['dispatch_id']), ENT_QUOTES, 'UTF-8') ?>)" title="Dispatch Complaints">
+                                    Complaints<?= $cc['total'] > 0 ? ' (' . ($cc['pending'] > 0 ? $cc['pending'] . ' open' : $cc['total']) . ')' : '' ?>
+                                </button>
+                                <button class="btn btn-secondary btn-sm" onclick='openEditDispatch(<?= htmlspecialchars(json_encode([
+                                    "id" => (int)$d["id"],
+                                    "dispatch_id" => $d["dispatch_id"],
+                                    "postal_service" => $d["postal_service"] ?? "",
+                                    "tracking_id" => $d["tracking_id"] ?? "",
+                                    "dispatch_date" => $d["dispatch_date"] ? date("Y-m-d", strtotime($d["dispatch_date"])) : date("Y-m-d"),
+                                    "notes" => $d["notes"] ?? "",
+                                    "status" => $d["status"] ?? "Dispatched",
+                                ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE), ENT_QUOTES, "UTF-8") ?>)'>Edit</button>
+                                <button class="btn btn-secondary btn-sm" style="background:#fff1f2;border-color:#fecdd3;color:#be123c" onclick="cancelDispatch(<?= (int)$d['id'] ?>, <?= htmlspecialchars(json_encode($d['dispatch_id']), ENT_QUOTES, 'UTF-8') ?>)">Cancel</button>
+                            </div>
                         </td>
                     </tr>
                     <?php endforeach; ?>
@@ -840,6 +1022,100 @@ try {
     </div>
 </div>
 
+<!-- ── Edit Dispatch Modal ── -->
+<div class="modal-overlay" id="editDispatchModal">
+    <div class="modal" style="max-width:560px">
+        <div class="modal-header">
+            <h3 id="editDispatchTitle">Edit Dispatch</h3>
+            <button class="close-btn" onclick="closeModal('editDispatchModal')">✕</button>
+        </div>
+        <div class="modal-body">
+            <input type="hidden" id="ed_id">
+            <div class="form-row">
+                <div class="form-group">
+                    <label>Dispatch Date *</label>
+                    <input type="date" id="ed_date">
+                </div>
+                <div class="form-group">
+                    <label>Status</label>
+                    <select id="ed_status">
+                        <option value="Pending">Pending</option>
+                        <option value="Dispatched">Dispatched</option>
+                        <option value="Delivered">Delivered</option>
+                    </select>
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label>Postal Service *</label>
+                    <input type="text" id="ed_postal" placeholder="e.g. India Post, DTDC, BlueDart">
+                </div>
+                <div class="form-group">
+                    <label>Tracking ID</label>
+                    <input type="text" id="ed_tracking" placeholder="Tracking number (optional)">
+                </div>
+            </div>
+            <div class="form-row full">
+                <div class="form-group">
+                    <label>Notes</label>
+                    <textarea id="ed_notes" rows="3" placeholder="Any notes about this dispatch..."></textarea>
+                </div>
+            </div>
+        </div>
+        <div class="modal-footer">
+            <button class="btn btn-secondary" onclick="closeModal('editDispatchModal')">Cancel</button>
+            <button class="btn btn-primary" onclick="saveEditDispatch()">Save Changes</button>
+        </div>
+    </div>
+</div>
+
+<!-- ── Cancel / Delete Dispatch Warning Modal ── -->
+<div class="modal-overlay" id="cancelDispatchModal">
+    <div class="modal" style="max-width:480px">
+        <div class="modal-header" style="background:#fff1f2;border-bottom-color:#fecdd3">
+            <h3 style="color:#9f1239">Warning — Cancel &amp; Delete Dispatch</h3>
+            <button class="close-btn" onclick="closeModal('cancelDispatchModal')">✕</button>
+        </div>
+        <div class="modal-body">
+            <input type="hidden" id="cd_id">
+            <div style="font-size:.9rem;color:var(--text);margin-bottom:.85rem">
+                You are about to permanently cancel and delete dispatch <strong id="cd_code" style="font-family:var(--mono);color:#be123c"></strong>.
+            </div>
+            <div style="background:#fffbeb;border:1.5px solid #fde68a;border-radius:12px;padding:.9rem 1rem;font-size:.82rem;color:#92400e;line-height:1.55">
+                <strong>Before proceeding, note that this action will:</strong>
+                <ul style="margin:.45rem 0 0 1.2rem;padding:0">
+                    <li>Delete this dispatch record and any linked complaints</li>
+                    <li>Restore deducted inventory stock quantities</li>
+                    <li>Revert linked certificates back to <strong>Printed</strong></li>
+                    <li>Return these students/items back to the pending pool</li>
+                </ul>
+            </div>
+            <p style="font-size:.8rem;color:var(--text-3);margin:.85rem 0 0">This cannot be undone. Are you sure you want to delete it?</p>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('cancelDispatchModal')">Keep Dispatch</button>
+            <button type="button" class="btn" id="cd_confirm_btn" style="background:#e11d48;color:#fff;box-shadow:0 4px 12px rgba(225,29,72,.28)" onclick="confirmCancelDispatch()">Yes, Cancel &amp; Delete</button>
+        </div>
+    </div>
+</div>
+
+<!-- ── Complaints Modal ── -->
+<div class="modal-overlay" id="complaintsModal">
+    <div class="modal" style="max-width:760px">
+        <div class="modal-header">
+            <h3 id="complaintsTitle">Dispatch Complaints</h3>
+            <button class="close-btn" onclick="closeModal('complaintsModal')">✕</button>
+        </div>
+        <div class="modal-body" id="complaintsBody"><div class="alert-empty">Loading complaints...</div></div>
+        <div class="modal-footer">
+            <span style="font-size:.78rem;color:var(--text-3)">Respond to ATC complaints and update their status.</span>
+            <button class="btn btn-secondary" onclick="closeModal('complaintsModal')">Close</button>
+        </div>
+    </div>
+</div>
+
+<?= csrfScriptTag() ?>
+<script src="../assets/js/csrf.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
@@ -922,6 +1198,13 @@ function escHtml(value) {
     }[ch]));
 }
 
+function dispFd(fields) {
+    const fd = (typeof portalFormData === 'function') ? portalFormData() : new FormData();
+    if (typeof gyanamAppendCsrf === 'function') gyanamAppendCsrf(fd);
+    Object.entries(fields || {}).forEach(([k, v]) => fd.append(k, String(v ?? '')));
+    return fd;
+}
+
 function materialIcon(type) {
     if (type === 'T-Shirt') return '👕';
     if (type === 'Certificate') return '📜';
@@ -953,8 +1236,7 @@ async function loadStudentMaterials() {
     try {
         const res = await fetch('dispatches.php', {
             method: 'POST',
-            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-            body: 'action=get_atc_student_materials&atc_id=' + atcId
+            body: dispFd({ action: 'get_atc_student_materials', atc_id: atcId })
         });
         const data = await res.json();
         
@@ -1168,12 +1450,15 @@ async function createDispatch() {
     try {
         const res = await fetch('dispatches.php', {
             method: 'POST',
-            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-            body: `action=create_dispatch&atc_id=${atcId}&dispatch_date=${date}` +
-                  `&postal_service=${encodeURIComponent(postal)}` +
-                  `&tracking_id=${encodeURIComponent(document.getElementById('mdTracking').value)}` +
-                  `&notes=${encodeURIComponent(document.getElementById('mdNotes').value)}` +
-                  `&dispatch_items=${encodeURIComponent(JSON.stringify(dispatchItems))}`
+            body: dispFd({
+                action: 'create_dispatch',
+                atc_id: atcId,
+                dispatch_date: date,
+                postal_service: postal,
+                tracking_id: document.getElementById('mdTracking').value,
+                notes: document.getElementById('mdNotes').value,
+                dispatch_items: JSON.stringify(dispatchItems)
+            })
         });
         const data = await res.json();
         if (data.success) {
@@ -1194,10 +1479,188 @@ async function createDispatch() {
 }
 
 // ── Status Update ──
+function applyStatusSelectColor(sel) {
+    sel.classList.remove('st-pending', 'st-dispatched', 'st-delivered');
+    if (sel.value === 'Delivered') sel.classList.add('st-delivered');
+    else if (sel.value === 'Pending') sel.classList.add('st-pending');
+    else sel.classList.add('st-dispatched');
+}
+
 function updateStatus(sel) {
-    fetch('dispatches.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
-        body: `action=update_status&id=${sel.dataset.id}&status=${sel.value}`})
-    .then(r=>r.json()).then(res => { if(!res.success) alert('Error updating status'); });
+    const prev = sel.dataset.prev || sel.value;
+    applyStatusSelectColor(sel);
+    fetch('dispatches.php', {
+        method: 'POST',
+        body: dispFd({ action: 'update_status', id: sel.dataset.id, status: sel.value })
+    }).then(r => r.json()).then(res => {
+        if (!res.success) {
+            sel.value = prev;
+            applyStatusSelectColor(sel);
+            alert(res.message || 'Error updating status');
+        } else {
+            sel.dataset.prev = sel.value;
+            const tr = sel.closest('tr');
+            if (tr) tr.dataset.status = sel.value;
+        }
+    }).catch(() => {
+        sel.value = prev;
+        applyStatusSelectColor(sel);
+        alert('Network error updating status');
+    });
+}
+
+// ── Edit Dispatch ──
+function openEditDispatch(d) {
+    document.getElementById('ed_id').value = d.id;
+    document.getElementById('editDispatchTitle').textContent = 'Edit Dispatch — ' + (d.dispatch_id || '');
+    document.getElementById('ed_date').value = d.dispatch_date || '';
+    document.getElementById('ed_status').value = d.status || 'Dispatched';
+    document.getElementById('ed_postal').value = d.postal_service || '';
+    document.getElementById('ed_tracking').value = d.tracking_id || '';
+    document.getElementById('ed_notes').value = d.notes || '';
+    document.getElementById('editDispatchModal').classList.add('open');
+}
+
+async function saveEditDispatch() {
+    const id = document.getElementById('ed_id').value;
+    const postal = document.getElementById('ed_postal').value.trim();
+    const date = document.getElementById('ed_date').value;
+    if (!postal || !date) { alert('Postal Service and Dispatch Date are required.'); return; }
+    try {
+        const res = await fetch('dispatches.php', {
+            method: 'POST',
+            body: dispFd({
+                action: 'edit_dispatch',
+                id,
+                postal_service: postal,
+                tracking_id: document.getElementById('ed_tracking').value.trim(),
+                dispatch_date: date,
+                status: document.getElementById('ed_status').value,
+                notes: document.getElementById('ed_notes').value.trim()
+            })
+        });
+        const data = await res.json();
+        if (data.success) {
+            alert(data.message);
+            location.reload();
+        } else {
+            alert('Error: ' + (data.message || 'Could not update dispatch'));
+        }
+    } catch (e) {
+        alert('Network error. Please try again.');
+    }
+}
+
+// ── Cancel / Delete Dispatch (Warning Modal first) ──
+function cancelDispatch(id, dispId) {
+    document.getElementById('cd_id').value = String(id);
+    document.getElementById('cd_code').textContent = dispId || ('#' + id);
+    document.getElementById('cancelDispatchModal').classList.add('open');
+}
+
+async function confirmCancelDispatch() {
+    const id = document.getElementById('cd_id').value;
+    const btn = document.getElementById('cd_confirm_btn');
+    if (!id) return;
+    btn.disabled = true;
+    btn.textContent = 'Deleting...';
+    try {
+        const res = await fetch('dispatches.php', {
+            method: 'POST',
+            body: dispFd({ action: 'cancel_dispatch', id })
+        });
+        const data = await res.json();
+        if (data.success) {
+            closeModal('cancelDispatchModal');
+            alert(data.message);
+            location.reload();
+        } else {
+            alert('Error: ' + (data.message || 'Could not cancel dispatch'));
+        }
+    } catch (e) {
+        alert('Network error. Please try again.');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Yes, Cancel & Delete';
+    }
+}
+
+// ── View & Resolve Complaints ──
+async function viewComplaints(dispPK, dispId) {
+    document.getElementById('complaintsTitle').textContent = 'Complaints — ' + dispId;
+    const body = document.getElementById('complaintsBody');
+    body.innerHTML = '<div class="alert-empty">Loading complaints...</div>';
+    document.getElementById('complaintsModal').classList.add('open');
+
+    try {
+        const res = await fetch('dispatches.php', {
+            method: 'POST',
+            body: dispFd({ action: 'get_complaints', dispatch_pk: dispPK })
+        });
+        const data = await res.json();
+        const rows = (data && data.data) || [];
+        if (!rows.length) {
+            body.innerHTML = '<div class="alert-empty">No complaints filed for this dispatch.</div>';
+            return;
+        }
+        body.innerHTML = rows.map(c => {
+            const st = String(c.status || 'Pending');
+            const badgeStyle = st === 'Resolved'
+                ? 'background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0'
+                : (st === 'Rejected' ? 'background:#fff1f2;color:#be123c;border:1px solid #fecdd3' : 'background:#fffbeb;color:#92400e;border:1px solid #fde68a');
+            const photoLink = c.photo
+                ? `<div style="margin-top:.45rem"><a href="../uploads/complaints/${encodeURIComponent(c.photo)}" target="_blank" rel="noopener" style="font-size:.78rem;color:var(--brand);font-weight:700">View attached photo</a></div>`
+                : '';
+            return `<div style="border:1.5px solid var(--border);border-radius:12px;padding:1rem;margin-bottom:.85rem;background:var(--surface-2)">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;flex-wrap:wrap">
+                    <div>
+                        <div style="font-weight:800;font-size:.9rem;color:var(--text)">${escHtml(c.complaint_type || 'Complaint')} — ${escHtml(c.atc_name || '')}</div>
+                        <div style="font-size:.74rem;color:var(--text-3);margin-top:.15rem">${escHtml(c.created_at || '')}</div>
+                    </div>
+                    <span class="badge" style="${badgeStyle}">${escHtml(st)}</span>
+                </div>
+                <div style="margin-top:.65rem;font-size:.84rem;color:var(--text-2);white-space:pre-wrap">${escHtml(c.description || '')}</div>
+                ${photoLink}
+                <div style="margin-top:.85rem;display:grid;grid-template-columns:1fr 160px auto;gap:.55rem;align-items:end">
+                    <div class="form-group" style="margin:0">
+                        <label style="font-size:.7rem">Admin Response</label>
+                        <input type="text" id="cmp_resp_${c.id}" value="${escHtml(c.admin_response || '')}" placeholder="Write response to ATC...">
+                    </div>
+                    <div class="form-group" style="margin:0">
+                        <label style="font-size:.7rem">Status</label>
+                        <select id="cmp_stat_${c.id}">
+                            <option value="Pending"${st === 'Pending' ? ' selected' : ''}>Pending</option>
+                            <option value="Resolved"${st === 'Resolved' ? ' selected' : ''}>Resolved</option>
+                            <option value="Rejected"${st === 'Rejected' ? ' selected' : ''}>Rejected</option>
+                        </select>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-sm" style="height:38px" onclick="saveComplaint(${c.id}, ${dispPK}, ${escHtml(JSON.stringify(dispId))})">Save</button>
+                </div>
+            </div>`;
+        }).join('');
+    } catch (e) {
+        body.innerHTML = '<div class="alert-empty">Error loading complaints.</div>';
+    }
+}
+
+async function saveComplaint(cid, dispPK, dispId) {
+    const response = document.getElementById('cmp_resp_' + cid)?.value.trim() || '';
+    const newStatus = document.getElementById('cmp_stat_' + cid)?.value || 'Resolved';
+    try {
+        const res = await fetch('dispatches.php', {
+            method: 'POST',
+            body: dispFd({ action: 'resolve_complaint', complaint_id: cid, response, new_status: newStatus })
+        });
+        const data = await res.json();
+        if (data.success) {
+            alert('Complaint updated.');
+            location.reload();
+        } else {
+            alert('Error: ' + (data.message || 'Failed to update complaint'));
+        }
+    } catch (e) {
+        alert('Network error.');
+    }
 }
 
 // ── View Details ──
@@ -1208,8 +1671,8 @@ async function viewDetails(id, dispId) {
     
     try {
         const res = await fetch('dispatches.php', {
-            method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
-            body: 'action=get_dispatch_details&id=' + id
+            method: 'POST',
+            body: dispFd({ action: 'get_dispatch_details', id })
         });
         const data = await res.json();
         
@@ -1329,13 +1792,54 @@ async function notifyAtcPending(dispPK) {
     if (!confirm('Send notification to this ATC about pending/unavailable items?')) return;
     try {
         const res = await fetch('dispatches.php', {
-            method: 'POST', headers: {'Content-Type':'application/x-www-form-urlencoded'},
-            body: 'action=notify_atc_pending&dispatch_pk=' + dispPK
+            method: 'POST',
+            body: dispFd({ action: 'notify_atc_pending', dispatch_pk: dispPK })
         });
         const data = await res.json();
         alert(data.message);
     } catch(e) { alert('Failed to send notification.'); }
 }
+
+// ── Pagination for ATC Material Requirements card ──
+(function initAtcReqPagination() {
+    const rows = Array.from(document.querySelectorAll('#atcReqBody tr.atc-req-row'));
+    const infoEl = document.getElementById('atcReqPagerInfo');
+    const ctrlEl = document.getElementById('atcReqPagerControls');
+    const PAGE_SIZE = 5;
+    if (!rows.length || rows.length <= PAGE_SIZE || !infoEl || !ctrlEl) return;
+
+    let page = 1;
+    const total = rows.length;
+    const pages = Math.ceil(total / PAGE_SIZE);
+
+    function render() {
+        const start = (page - 1) * PAGE_SIZE;
+        const end = Math.min(start + PAGE_SIZE, total);
+        rows.forEach((r, idx) => { r.style.display = (idx >= start && idx < end) ? '' : 'none'; });
+        infoEl.innerHTML = `Showing <strong>${start + 1}–${end}</strong> of <strong>${total}</strong> ATCs`;
+        ctrlEl.innerHTML = '';
+
+        const mk = (lbl, target, opts = {}) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'req-pager-btn' + (opts.active ? ' active' : '');
+            b.textContent = lbl;
+            b.disabled = !!opts.disabled;
+            if (!opts.disabled && !opts.active) {
+                b.addEventListener('click', () => { page = target; render(); });
+            }
+            return b;
+        };
+
+        ctrlEl.appendChild(mk('‹ Prev', page - 1, { disabled: page <= 1 }));
+        for (let p = 1; p <= pages; p++) {
+            ctrlEl.appendChild(mk(String(p), p, { active: p === page }));
+        }
+        ctrlEl.appendChild(mk('Next ›', page + 1, { disabled: page >= pages }));
+    }
+
+    render();
+})();
 </script>
 </body>
 </html>
