@@ -18,15 +18,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     requireValidCsrf('json');
     try {
         $paymentId = (int)$_POST['payment_id'];
-        $stmt = $pdo->prepare("SELECT student_ids FROM share_payments WHERE id = ?");
-        $stmt->execute([$paymentId]);
-        $jsonIds = $stmt->fetchColumn();
-        if (!$jsonIds) { echo json_encode(['success'=>false, 'message'=>'Payment record not found.']); exit; }
-        
-        $studentIds = json_decode($jsonIds, true);
-        if (!is_array($studentIds) || empty($studentIds)) { echo json_encode(['success'=>true, 'students'=>[]]); exit; }
+        $txnStmt = $pdo->prepare("
+            SELECT sp.*, atc.name AS atc_name, atc.district AS atc_district, dlc.name AS dlc_name
+            FROM share_payments sp
+            JOIN atc_centers atc ON sp.atc_id = atc.id
+            LEFT JOIN dlc_offices dlc ON atc.dlc_id = dlc.id
+            WHERE sp.id = ?
+            LIMIT 1
+        ");
+        $txnStmt->execute([$paymentId]);
+        $txnRow = $txnStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$txnRow) { echo json_encode(['success'=>false, 'message'=>'Payment record not found.']); exit; }
+
+        $studentIds = json_decode((string)($txnRow['student_ids'] ?? '[]'), true);
+        if (!is_array($studentIds)) { $studentIds = []; }
         $studentIds = array_values(array_filter(array_map('intval', $studentIds), static fn($id) => $id > 0));
-        if (empty($studentIds)) { echo json_encode(['success'=>true, 'students'=>[]]); exit; }
+        if (empty($studentIds)) { echo json_encode(['success'=>true, 'transaction'=>$txnRow, 'students'=>[]]); exit; }
 
         ensureHoShareSnapshotColumn($pdo);
         $inClause = implode(',', array_fill(0, count($studentIds), '?'));
@@ -67,7 +74,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                 'share_amount' => $shareAmt
             ];
         }
-        echo json_encode(['success'=>true, 'students'=>$processed]);
+        echo json_encode(['success'=>true, 'transaction'=>$txnRow, 'students'=>$processed]);
     } catch (Exception $e) { echo json_encode(['success'=>false, 'message'=>$e->getMessage()]); }
     exit;
 }
@@ -416,12 +423,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 }
 
 // Filters (validated; empty date means no bound)
+ensureSharePaymentSchema($pdo);
+$searchQuery = trim((string)($_GET['search'] ?? ''));
+$rawDlc = trim((string)($_GET['dlc'] ?? 'all'));
+$dlcFilter = ($rawDlc !== 'all' && ctype_digit($rawDlc) && (int)$rawDlc > 0) ? (string)(int)$rawDlc : 'all';
+
+$centerTypeFilter = trim((string)($_GET['center_type'] ?? 'all'));
+if ($centerTypeFilter === '') $centerTypeFilter = 'all';
+
 $rawAtc = trim((string)($_GET['atc'] ?? 'all'));
 $atcFilter = ($rawAtc !== 'all' && ctype_digit($rawAtc) && (int)$rawAtc > 0) ? (string)(int)$rawAtc : 'all';
+
+$allowedModes = ['all', 'Online', 'Razorpay', 'Cash', 'UPI', 'Bank Transfer', 'Cheque'];
+$rawMode = trim((string)($_GET['mode'] ?? 'all'));
+$modeFilter = in_array($rawMode, $allowedModes, true) ? $rawMode : 'all';
 
 $allowedStatuses = ['all', 'Completed', 'Pending', 'Failed', 'Cancelled'];
 $rawStatus = trim((string)($_GET['status'] ?? 'all'));
 $statusFilter = in_array($rawStatus, $allowedStatuses, true) ? $rawStatus : 'all';
+
+$allowedSorts = ['id_desc', 'id_asc', 'amt_desc', 'amt_asc', 'paid_desc'];
+$rawSort = trim((string)($_GET['sort'] ?? 'id_desc'));
+$sortFilter = in_array($rawSort, $allowedSorts, true) ? $rawSort : 'id_desc';
+$orderBySql = match ($sortFilter) {
+    'id_asc'    => 'sp.id ASC',
+    'amt_desc'  => 'sp.total_amount DESC, sp.id DESC',
+    'amt_asc'   => 'sp.total_amount ASC, sp.id DESC',
+    'paid_desc' => 'COALESCE(sp.paid_at, sp.created_at) DESC, sp.id DESC',
+    default     => 'sp.id DESC',
+};
 
 $validDate = static function (?string $d): string {
     $d = trim((string)$d);
@@ -434,6 +464,35 @@ $dateFrom = array_key_exists('date_from', $_GET) ? $validDate($_GET['date_from']
 $dateTo   = array_key_exists('date_to', $_GET) ? $validDate($_GET['date_to']) : '';
 if ($dateFrom !== '' && $dateTo !== '' && $dateFrom > $dateTo) {
     [$dateFrom, $dateTo] = [$dateTo, $dateFrom];
+}
+
+$activeFilterCount = 0;
+if ($dlcFilter !== 'all') $activeFilterCount++;
+if ($centerTypeFilter !== 'all') $activeFilterCount++;
+if ($atcFilter !== 'all') $activeFilterCount++;
+if ($modeFilter !== 'all') $activeFilterCount++;
+if ($statusFilter !== 'all') $activeFilterCount++;
+if ($dateFrom !== '') $activeFilterCount++;
+if ($dateTo !== '') $activeFilterCount++;
+if ($sortFilter !== 'id_desc') $activeFilterCount++;
+
+// Fetch DLC offices & center types for cascading filters
+$dlcList = [];
+try {
+    $dlcList = $pdo->query("SELECT id, name FROM dlc_offices ORDER BY name ASC")->fetchAll(PDO::FETCH_ASSOC);
+} catch (Exception $e) {}
+$centerTypeList = [];
+try {
+    $centerTypeList = $pdo->query("
+        SELECT DISTINCT TRIM(center_type) AS ct
+        FROM atc_centers
+        WHERE center_type IS NOT NULL AND TRIM(center_type) <> ''
+        ORDER BY ct ASC
+    ")->fetchAll(PDO::FETCH_COLUMN);
+} catch (Exception $e) {}
+if ($centerTypeFilter !== 'all' && !in_array($centerTypeFilter, $centerTypeList, true)) {
+    $centerTypeFilter = 'all';
+    $activeFilterCount = max(0, $activeFilterCount - 1);
 }
 
 // Get overall statistics (all time)
@@ -451,6 +510,10 @@ $overallStats = $stmt->fetch(PDO::FETCH_ASSOC);
 // Build shared share_payments filter clauses for transactions & ATC summary subqueries
 $spFilterSql = '';
 $spFilterParams = [];
+if ($modeFilter !== 'all') {
+    $spFilterSql .= " AND COALESCE(NULLIF(TRIM(sp.payment_mode), ''), 'Online') = ?";
+    $spFilterParams[] = $modeFilter;
+}
 if ($statusFilter !== 'all') {
     $spFilterSql .= " AND sp.status = ?";
     $spFilterParams[] = $statusFilter;
@@ -467,6 +530,14 @@ if ($dateTo !== '') {
 // Get ATC-wise summary (paginated; subqueries avoid admissions x share_payments Cartesian inflation)
 $atcWhere = 'WHERE 1=1';
 $atcWhereParams = [];
+if ($dlcFilter !== 'all') {
+    $atcWhere .= ' AND atc.dlc_id = ?';
+    $atcWhereParams[] = (int)$dlcFilter;
+}
+if ($centerTypeFilter !== 'all') {
+    $atcWhere .= ' AND TRIM(atc.center_type) = ?';
+    $atcWhereParams[] = $centerTypeFilter;
+}
 if ($atcFilter !== 'all') {
     $atcWhere .= ' AND atc.id = ?';
     $atcWhereParams[] = (int)$atcFilter;
@@ -519,9 +590,23 @@ unset($atcRow);
 // Get payment transactions
 $txWhere = 'WHERE 1=1' . $spFilterSql;
 $params = $spFilterParams;
+if ($dlcFilter !== 'all') {
+    $txWhere .= ' AND atc.dlc_id = ?';
+    $params[] = (int)$dlcFilter;
+}
+if ($centerTypeFilter !== 'all') {
+    $txWhere .= ' AND TRIM(atc.center_type) = ?';
+    $params[] = $centerTypeFilter;
+}
 if ($atcFilter !== 'all') {
     $txWhere .= ' AND sp.atc_id = ?';
     $params[] = (int)$atcFilter;
+}
+if ($searchQuery !== '') {
+    $cleanSearch = ltrim($searchQuery, '#');
+    $like = '%' . $cleanSearch . '%';
+    $txWhere .= ' AND (CAST(sp.id AS CHAR) LIKE ? OR atc.name LIKE ? OR COALESCE(dlc.name, \'\') LIKE ? OR COALESCE(sp.razorpay_payment_id, \'\') LIKE ? OR COALESCE(sp.razorpay_order_id, \'\') LIKE ? OR COALESCE(sp.remarks, \'\') LIKE ? OR COALESCE(sp.payment_mode, \'\') LIKE ?)';
+    array_push($params, $like, $like, $like, $like, $like, $like, $like);
 }
 
 $countTxStmt = $pdo->prepare("
@@ -545,7 +630,7 @@ $transactionsQuery = "
     JOIN atc_centers atc ON sp.atc_id = atc.id
     LEFT JOIN dlc_offices dlc ON atc.dlc_id = dlc.id
     $txWhere
-    ORDER BY sp.id DESC
+    ORDER BY $orderBySql
     $txLimitSql
 ";
 
@@ -571,10 +656,15 @@ if ($isExportCsv) {
     fputcsv($out, ['ATC-wise Payment Summary']);
     fputcsv($out, [
         'Filters',
+        'Search: ' . ($searchQuery !== '' ? $searchQuery : 'All'),
+        'DLC: ' . ($dlcFilter === 'all' ? 'All' : '#' . $dlcFilter),
+        'Center Type: ' . $centerTypeFilter,
         'ATC: ' . ($atcFilter === 'all' ? 'All' : '#' . $atcFilter),
+        'Mode: ' . $modeFilter,
         'Status: ' . $statusFilter,
         'From: ' . ($dateFrom !== '' ? $dateFrom : 'All'),
         'To: ' . ($dateTo !== '' ? $dateTo : 'All'),
+        'Sort: ' . $sortFilter,
     ]);
     fputcsv($out, ['ATC Center', 'District', 'DLC Office', 'Active Students', 'Paid Students', 'Remaining', 'Progress %', 'Transactions', 'Share Paid (INR)', 'Fees Paid (INR)']);
     foreach ($atcSummary as $row) {
@@ -625,7 +715,7 @@ if ($isExportCsv) {
 
 // Get ATC list for filter (active ATCs + any historical ATC with a share payment)
 $stmt = $pdo->query("
-    SELECT id, name
+    SELECT id, name, dlc_id, COALESCE(TRIM(center_type), '') AS center_type
     FROM atc_centers
     WHERE status = 'Active' OR id IN (SELECT DISTINCT atc_id FROM share_payments)
     ORDER BY name
@@ -955,11 +1045,108 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
         }
 
         .filter-panel-body {
-            padding: 1.5rem 1.75rem;
+            padding: 1.25rem 1.5rem 1.35rem;
             display: grid;
-            grid-template-columns: 2fr 1fr 1fr 1fr auto;
-            gap: 1.25rem;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 1rem 1.15rem;
             align-items: end;
+        }
+        .sp-filter-toolbar {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+            padding: 0.9rem 1.25rem;
+            background: var(--color-surface);
+            border: 1px solid var(--color-border);
+            border-radius: var(--radius-xl);
+            box-shadow: var(--shadow-sm);
+            margin-bottom: 0.85rem;
+        }
+        .sp-search-wrap {
+            position: relative;
+            flex: 1 1 280px;
+            min-width: 200px;
+        }
+        .sp-search-wrap svg {
+            position: absolute;
+            left: 0.85rem;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 16px;
+            height: 16px;
+            stroke: #94a3b8;
+            pointer-events: none;
+        }
+        .sp-search-input {
+            width: 100%;
+            height: 40px;
+            padding: 0 0.85rem 0 2.45rem;
+            border: 1.5px solid var(--color-border);
+            border-radius: 10px;
+            font-size: 0.85rem;
+            font-family: inherit;
+            color: var(--color-text-primary);
+            background: var(--color-surface-raised);
+            outline: none;
+            transition: border-color .15s, box-shadow .15s, background .15s;
+        }
+        .sp-search-input:focus {
+            background: #fff;
+            border-color: #6366f1;
+            box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12);
+        }
+        .sp-filter-toggle {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.45rem;
+            height: 40px;
+            padding: 0 0.95rem;
+            border: 1.5px solid var(--color-border);
+            border-radius: 10px;
+            background: #fff;
+            color: var(--color-text-primary);
+            font-size: 0.83rem;
+            font-weight: 700;
+            font-family: inherit;
+            cursor: pointer;
+            transition: all .15s;
+            white-space: nowrap;
+        }
+        .sp-filter-toggle:hover { border-color: #c7d2fe; background: #f8faff; color: #4338ca; }
+        .sp-filter-toggle.open { border-color: #6366f1; background: #eef2ff; color: #4338ca; }
+        .sp-filter-badge {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0.12rem 0.48rem;
+            border-radius: 99px;
+            background: #4361ee;
+            color: #fff;
+            font-size: 0.68rem;
+            font-weight: 800;
+        }
+        .sp-filter-drawer {
+            display: none;
+            background: var(--color-surface);
+            border: 1px solid var(--color-border);
+            border-radius: var(--radius-xl);
+            box-shadow: var(--shadow-sm);
+            margin-bottom: 1.1rem;
+            overflow: hidden;
+        }
+        .sp-filter-drawer.open { display: block; }
+        .sp-filter-actions {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 0.6rem;
+            padding: 0.85rem 1.5rem;
+            border-top: 1px solid var(--color-border);
+            background: var(--color-surface-raised);
+        }
+        @media (max-width: 1024px) {
+            .filter-panel-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
 
         .filter-group {
@@ -1246,6 +1433,9 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
         .badge.completed { background: var(--color-emerald-soft); color: var(--color-emerald-dark); border: 1px solid #b3f0de; }
         .badge.completed .badge-dot { background: var(--color-emerald); }
 
+        .badge.cancelled { background: var(--color-rose-soft); color: #9f1239; border: 1px solid #fecdd3; }
+        .badge.cancelled .badge-dot { background: var(--color-rose); }
+
         /* Action button */
         .btn-action {
             width: 34px;
@@ -1411,19 +1601,20 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         .modal-panel {
             background: var(--color-surface);
-            border-radius: var(--radius-xl);
+            border-radius: 20px;
             border: 1px solid var(--color-border);
-            box-shadow: var(--shadow-lg);
+            box-shadow: 0 28px 70px rgba(15, 23, 42, 0.24);
             width: 100%;
-            max-width: 760px;
-            max-height: 85vh;
+            max-width: 820px;
+            max-height: 90vh;
             display: flex;
             flex-direction: column;
-            animation: modalIn 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+            overflow: hidden;
+            animation: modalIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
         }
 
         @keyframes modalIn {
-            from { opacity: 0; transform: scale(0.95) translateY(8px); }
+            from { opacity: 0; transform: scale(0.96) translateY(8px); }
             to { opacity: 1; transform: scale(1) translateY(0); }
         }
 
@@ -1431,27 +1622,40 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
             display: flex;
             align-items: center;
             justify-content: space-between;
-            padding: 1.25rem 1.75rem;
+            gap: 1rem;
+            padding: 1.15rem 1.5rem;
             border-bottom: 1px solid var(--color-border);
+            background: linear-gradient(135deg, #ffffff 0%, #f8faff 100%);
+            flex-shrink: 0;
         }
 
         .modal-header-left {
             display: flex;
             align-items: center;
             gap: 0.875rem;
+            min-width: 0;
         }
 
         .modal-icon {
-            width: 40px;
-            height: 40px;
-            background: var(--color-indigo-soft);
-            border-radius: var(--radius-md);
+            width: 42px;
+            height: 42px;
+            flex-shrink: 0;
+            background: linear-gradient(135deg, #eef2ff 0%, #e0e7ff 100%);
+            border: 1px solid #c7d2fe;
+            border-radius: 12px;
             display: flex;
             align-items: center;
             justify-content: center;
         }
 
-        .modal-icon svg { width: 20px; height: 20px; stroke: var(--color-indigo); }
+        .modal-icon svg { width: 20px; height: 20px; stroke: #4338ca; }
+
+        .modal-title-row {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            flex-wrap: wrap;
+        }
 
         .modal-title {
             font-size: 1.0625rem;
@@ -1463,17 +1667,19 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
         .modal-subtitle {
             font-size: 0.8rem;
             color: var(--color-text-muted);
+            margin-top: 0.15rem;
         }
 
         .btn-close {
             width: 34px;
             height: 34px;
+            flex-shrink: 0;
             display: flex;
             align-items: center;
             justify-content: center;
             background: var(--color-surface-raised);
             border: 1px solid var(--color-border);
-            border-radius: var(--radius-md);
+            border-radius: 10px;
             cursor: pointer;
             transition: all 0.2s;
         }
@@ -1483,16 +1689,289 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
         .btn-close svg { width: 16px; height: 16px; stroke: var(--color-text-muted); }
 
         .modal-body {
-            padding: 1.75rem;
+            padding: 1.25rem 1.5rem;
             overflow-y: auto;
-            flex: 1;
+            flex: 1 1 auto;
+            min-height: 0;
         }
 
         .modal-footer {
-            padding: 1.25rem 1.75rem;
+            padding: 0.95rem 1.5rem;
             border-top: 1px solid var(--color-border);
+            background: #fafbfc;
             display: flex;
-            justify-content: flex-end;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+            flex-shrink: 0;
+        }
+
+        /* Transaction Detail Card Redesign */
+        .txn-hero {
+            display: grid;
+            grid-template-columns: 1.35fr 1fr 1fr;
+            gap: 0.75rem;
+            margin-bottom: 1.1rem;
+        }
+        .txn-hero-card {
+            border-radius: 14px;
+            padding: 0.95rem 1.1rem;
+            border: 1px solid #e2e8f0;
+            background: #f8fafc;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+        .txn-hero-card.primary {
+            background: linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%);
+            border-color: #a7f3d0;
+        }
+        .txn-hero-card.primary.is-pending {
+            background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+            border-color: #fde68a;
+        }
+        .txn-hero-card.primary.is-cancelled,
+        .txn-hero-card.primary.is-failed {
+            background: linear-gradient(135deg, #fff1f2 0%, #ffe4e6 100%);
+            border-color: #fecdd3;
+        }
+        .txn-hero-label {
+            font-size: 0.7rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: #64748b;
+            margin-bottom: 0.3rem;
+        }
+        .txn-hero-card.primary .txn-hero-label { color: #047857; }
+        .txn-hero-card.primary.is-pending .txn-hero-label { color: #b45309; }
+        .txn-hero-card.primary.is-cancelled .txn-hero-label,
+        .txn-hero-card.primary.is-failed .txn-hero-label { color: #be123c; }
+        .txn-hero-val {
+            font-size: 1.35rem;
+            font-weight: 800;
+            color: #0f172a;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: -0.02em;
+            line-height: 1.15;
+        }
+        .txn-hero-card.primary .txn-hero-val { font-size: 1.65rem; color: #065f46; }
+        .txn-hero-card.primary.is-pending .txn-hero-val { color: #92400e; }
+        .txn-hero-card.primary.is-cancelled .txn-hero-val,
+        .txn-hero-card.primary.is-failed .txn-hero-val { color: #9f1239; }
+        .txn-hero-sub {
+            font-size: 0.72rem;
+            color: #64748b;
+            margin-top: 0.25rem;
+        }
+
+        .txn-meta-panel {
+            border: 1px solid #e2e8f0;
+            border-radius: 14px;
+            background: #fff;
+            overflow: hidden;
+            margin-bottom: 1.1rem;
+        }
+        .txn-meta-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .txn-meta-cell {
+            padding: 0.75rem 1rem;
+            border-bottom: 1px solid #f1f5f9;
+            border-right: 1px solid #f1f5f9;
+            min-width: 0;
+        }
+        .txn-meta-cell:nth-child(2n) { border-right: none; }
+        .txn-meta-cell.wide {
+            grid-column: 1 / -1;
+            border-right: none;
+        }
+        .txn-meta-cell:last-child,
+        .txn-meta-grid > .txn-meta-cell:nth-last-child(2):nth-child(odd) {
+            border-bottom: none;
+        }
+        .txn-meta-k {
+            font-size: 0.68rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: #94a3b8;
+            margin-bottom: 0.22rem;
+        }
+        .txn-meta-v {
+            font-size: 0.87rem;
+            font-weight: 700;
+            color: #1e293b;
+            word-break: break-word;
+        }
+        .txn-meta-sub {
+            font-size: 0.75rem;
+            font-weight: 500;
+            color: #64748b;
+            margin-top: 0.1rem;
+        }
+        .txn-mode-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            padding: 0.2rem 0.6rem;
+            border-radius: 99px;
+            background: #eff6ff;
+            border: 1px solid #bfdbfe;
+            color: #1d4ed8;
+            font-size: 0.75rem;
+            font-weight: 700;
+        }
+        .txn-ref-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+        }
+        .txn-ref-code {
+            font-family: var(--font-mono);
+            font-size: 0.82rem;
+            font-weight: 600;
+            color: #0f172a;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            padding: 0.28rem 0.6rem;
+            border-radius: 8px;
+            word-break: break-all;
+        }
+        .txn-copy-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.32rem;
+            padding: 0.3rem 0.65rem;
+            border-radius: 8px;
+            border: 1px solid #e2e8f0;
+            background: #fff;
+            color: #475569;
+            font-size: 0.73rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.15s;
+            font-family: inherit;
+        }
+        .txn-copy-btn:hover { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; }
+        .txn-copy-btn.copied { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+        .txn-alert-note {
+            margin-bottom: 1.1rem;
+            padding: 0.7rem 0.95rem;
+            border-radius: 12px;
+            font-size: 0.8rem;
+            font-weight: 500;
+            line-height: 1.45;
+        }
+        .txn-alert-note.danger {
+            background: #fff1f2;
+            border: 1px solid #fecdd3;
+            color: #9f1239;
+        }
+        .txn-alert-note.info {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            color: #334155;
+        }
+
+        .txn-stu-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+            margin-bottom: 0.65rem;
+        }
+        .txn-stu-title {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            font-size: 0.78rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: #475569;
+        }
+        .txn-stu-count {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 24px;
+            height: 22px;
+            padding: 0 0.45rem;
+            border-radius: 99px;
+            background: #eef2ff;
+            color: #4338ca;
+            font-size: 0.72rem;
+            font-weight: 800;
+        }
+        .txn-stu-search {
+            padding: 0.35rem 0.7rem;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            font-size: 0.78rem;
+            font-family: inherit;
+            outline: none;
+            width: 200px;
+            transition: border-color 0.15s, box-shadow 0.15s;
+        }
+        .txn-stu-search:focus { border-color: #6366f1; box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12); }
+        .txn-stu-table-wrap {
+            border: 1px solid #e2e8f0;
+            border-radius: 14px;
+            overflow: hidden;
+            background: #fff;
+        }
+        .txn-stu-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.82rem;
+        }
+        .txn-stu-table thead th {
+            background: #f8fafc;
+            color: #64748b;
+            font-size: 0.69rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            padding: 0.6rem 0.85rem;
+            text-align: left;
+            border-bottom: 1px solid #e2e8f0;
+        }
+        .txn-stu-table thead th:last-child,
+        .txn-stu-table tbody td:last-child,
+        .txn-stu-table tfoot td:last-child { text-align: right; }
+        .txn-stu-table tbody td {
+            padding: 0.65rem 0.85rem;
+            border-bottom: 1px solid #f1f5f9;
+            vertical-align: top;
+            color: #1e293b;
+        }
+        .txn-stu-table tbody tr:last-child td { border-bottom: none; }
+        .txn-stu-table tbody tr:hover { background: #f8faff; }
+        .txn-stu-num { color: #94a3b8; font-weight: 700; width: 32px; font-variant-numeric: tabular-nums; }
+        .txn-stu-name { font-weight: 700; color: #0f172a; line-height: 1.3; }
+        .txn-stu-course { color: #64748b; font-size: 0.76rem; margin-top: 0.12rem; line-height: 1.35; }
+        .txn-stu-id { font-family: var(--font-mono); font-size: 0.74rem; font-weight: 600; color: #475569; white-space: nowrap; }
+        .txn-stu-amt { font-weight: 800; color: #059669; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .txn-stu-table tfoot td {
+            padding: 0.65rem 0.85rem;
+            background: #f8fafc;
+            border-top: 1px solid #e2e8f0;
+            font-weight: 800;
+            font-size: 0.82rem;
+            color: #0f172a;
+        }
+        @media (max-width: 640px) {
+            .txn-hero { grid-template-columns: 1fr; }
+            .txn-meta-grid { grid-template-columns: 1fr; }
+            .txn-meta-cell { border-right: none; }
+            .txn-stu-search { width: 100%; }
+            .txn-stu-table .hide-sm { display: none; }
         }
 
         /* Modal Content */
@@ -1633,7 +2112,7 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
         }
 
         @media print {
-            .sidebar, .top-header, .filter-panel, .btn-action, .btn-outline, .btn-export, .modal-overlay { display: none !important; }
+            .sidebar, .top-header, .filter-panel, .sp-filter-toolbar, .sp-filter-drawer, .btn-action, .btn-outline, .btn-export, .modal-overlay { display: none !important; }
             .main-content { margin-left: 0 !important; }
             .kpi-card { box-shadow: none; border: 1px solid #ccc; }
         }
@@ -1745,57 +2224,8 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                 </div>
             </div>
 
-            <!-- Filters -->
-            <div class="filter-panel">
-                <div class="filter-panel-header">
-                    <span class="filter-panel-title">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
-                        Filter Payments
-                    </span>
-                    <button type="button" class="btn-ghost" onclick="window.location.href='share_payments'">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px;"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
-                        Reset Filters
-                    </button>
-                </div>
-                <form method="GET" action="share_payments" class="filter-panel-body">
-                    <div class="filter-group">
-                        <label class="filter-label">ATC Center</label>
-                        <select name="atc" class="form-control">
-                            <option value="all" <?= $atcFilter === 'all' ? 'selected' : '' ?>>All ATC Centers</option>
-                            <?php foreach ($atcList as $atc): ?>
-                                <option value="<?= (int)$atc['id'] ?>" <?= $atcFilter === (string)(int)$atc['id'] ? 'selected' : '' ?>>
-                                    <?= htmlspecialchars($atc['name']) ?>
-                                </option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                    <div class="filter-group">
-                        <label class="filter-label">Status</label>
-                        <select name="status" class="form-control">
-                            <option value="all" <?= $statusFilter === 'all' ? 'selected' : '' ?>>All Status</option>
-                            <option value="Completed" <?= $statusFilter === 'Completed' ? 'selected' : '' ?>>Completed</option>
-                            <option value="Pending" <?= $statusFilter === 'Pending' ? 'selected' : '' ?>>Pending</option>
-                            <option value="Failed" <?= $statusFilter === 'Failed' ? 'selected' : '' ?>>Failed</option>
-                            <option value="Cancelled" <?= $statusFilter === 'Cancelled' ? 'selected' : '' ?>>Cancelled</option>
-                        </select>
-                    </div>
-                    <div class="filter-group">
-                        <label class="filter-label">From Date</label>
-                        <input type="date" name="date_from" class="form-control" value="<?= htmlspecialchars($dateFrom, ENT_QUOTES, 'UTF-8') ?>">
-                    </div>
-                    <div class="filter-group">
-                        <label class="filter-label">To Date</label>
-                        <input type="date" name="date_to" class="form-control" value="<?= htmlspecialchars($dateTo, ENT_QUOTES, 'UTF-8') ?>">
-                    </div>
-                    <button type="submit" class="btn-primary">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-                        Apply
-                    </button>
-                </form>
-            </div>
-
             <!-- Transactions Section -->
-            <div class="section-head">
+            <div class="section-head" id="allTransactions" style="scroll-margin-top:80px">
                 <div class="section-head-left">
                     <span class="section-dot emerald"></span>
                     <h2 class="section-title">All Transactions</h2>
@@ -1806,6 +2236,114 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                     Export Excel
                 </button>
             </div>
+
+            <!-- Search + Collapsible Filters -->
+            <form method="GET" action="share_payments.php#allTransactions" id="txFilterForm">
+                <div class="sp-filter-toolbar">
+                    <div class="sp-search-wrap">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+                        <input type="search" name="search" class="sp-search-input" placeholder="Search #ID, ATC, DLC, Razorpay ID, or remarks…" value="<?= htmlspecialchars($searchQuery, ENT_QUOTES, 'UTF-8') ?>">
+                    </div>
+                    <button type="submit" class="btn-primary" style="height:40px;padding:0 1rem">Search</button>
+                    <button type="button" class="sp-filter-toggle <?= $activeFilterCount > 0 ? 'open' : '' ?>" id="txFilterToggle" onclick="toggleTxFilters()" aria-expanded="<?= $activeFilterCount > 0 ? 'true' : 'false' ?>">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                        Filters
+                        <?php if ($activeFilterCount > 0): ?>
+                            <span class="sp-filter-badge"><?= $activeFilterCount ?> active</span>
+                        <?php endif; ?>
+                    </button>
+                    <?php if ($activeFilterCount > 0 || $searchQuery !== ''): ?>
+                        <a href="share_payments.php#allTransactions" class="btn-ghost" style="height:40px;text-decoration:none;display:inline-flex;align-items:center">Reset</a>
+                    <?php endif; ?>
+                </div>
+
+                <div class="sp-filter-drawer <?= $activeFilterCount > 0 ? 'open' : '' ?>" id="txFilterDrawer">
+                    <div class="filter-panel-body">
+                        <div class="filter-group">
+                            <label class="filter-label">DLC Office</label>
+                            <select name="dlc" id="flt_dlc" class="form-control" onchange="filterAtcDropdown()">
+                                <option value="all" <?= $dlcFilter === 'all' ? 'selected' : '' ?>>All DLC Offices</option>
+                                <?php foreach ($dlcList as $dlc): ?>
+                                    <option value="<?= (int)$dlc['id'] ?>" <?= $dlcFilter === (string)(int)$dlc['id'] ? 'selected' : '' ?>>
+                                        <?= htmlspecialchars($dlc['name']) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="filter-group">
+                            <label class="filter-label">Center Type</label>
+                            <select name="center_type" id="flt_center_type" class="form-control" onchange="filterAtcDropdown()">
+                                <option value="all" <?= $centerTypeFilter === 'all' ? 'selected' : '' ?>>All Types</option>
+                                <?php foreach ($centerTypeList as $ct): ?>
+                                    <option value="<?= htmlspecialchars($ct, ENT_QUOTES, 'UTF-8') ?>" <?= $centerTypeFilter === $ct ? 'selected' : '' ?>>
+                                        <?= htmlspecialchars($ct) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="filter-group">
+                            <label class="filter-label">ATC Center</label>
+                            <select name="atc" id="flt_atc" class="form-control">
+                                <option value="all" <?= $atcFilter === 'all' ? 'selected' : '' ?>>All ATC Centers</option>
+                                <?php foreach ($atcList as $atc): ?>
+                                    <option value="<?= (int)$atc['id'] ?>"
+                                            data-dlc="<?= (int)($atc['dlc_id'] ?? 0) ?>"
+                                            data-type="<?= htmlspecialchars((string)($atc['center_type'] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
+                                            <?= $atcFilter === (string)(int)$atc['id'] ? 'selected' : '' ?>>
+                                        <?= htmlspecialchars($atc['name']) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="filter-group">
+                            <label class="filter-label">Payment Mode</label>
+                            <select name="mode" class="form-control">
+                                <option value="all" <?= $modeFilter === 'all' ? 'selected' : '' ?>>All Modes</option>
+                                <?php foreach (array_slice($allowedModes, 1) as $m): ?>
+                                    <option value="<?= htmlspecialchars($m, ENT_QUOTES, 'UTF-8') ?>" <?= $modeFilter === $m ? 'selected' : '' ?>>
+                                        <?= htmlspecialchars($m) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="filter-group">
+                            <label class="filter-label">Status</label>
+                            <select name="status" class="form-control">
+                                <option value="all" <?= $statusFilter === 'all' ? 'selected' : '' ?>>All Status</option>
+                                <option value="Completed" <?= $statusFilter === 'Completed' ? 'selected' : '' ?>>Completed</option>
+                                <option value="Pending" <?= $statusFilter === 'Pending' ? 'selected' : '' ?>>Pending</option>
+                                <option value="Failed" <?= $statusFilter === 'Failed' ? 'selected' : '' ?>>Failed</option>
+                                <option value="Cancelled" <?= $statusFilter === 'Cancelled' ? 'selected' : '' ?>>Cancelled</option>
+                            </select>
+                        </div>
+                        <div class="filter-group">
+                            <label class="filter-label">From Date</label>
+                            <input type="date" name="date_from" class="form-control" value="<?= htmlspecialchars($dateFrom, ENT_QUOTES, 'UTF-8') ?>">
+                        </div>
+                        <div class="filter-group">
+                            <label class="filter-label">To Date</label>
+                            <input type="date" name="date_to" class="form-control" value="<?= htmlspecialchars($dateTo, ENT_QUOTES, 'UTF-8') ?>">
+                        </div>
+                        <div class="filter-group">
+                            <label class="filter-label">Sort By</label>
+                            <select name="sort" class="form-control">
+                                <option value="id_desc" <?= $sortFilter === 'id_desc' ? 'selected' : '' ?>>Newest First</option>
+                                <option value="id_asc" <?= $sortFilter === 'id_asc' ? 'selected' : '' ?>>Oldest First</option>
+                                <option value="amt_desc" <?= $sortFilter === 'amt_desc' ? 'selected' : '' ?>>Highest Amount</option>
+                                <option value="amt_asc" <?= $sortFilter === 'amt_asc' ? 'selected' : '' ?>>Lowest Amount</option>
+                                <option value="paid_desc" <?= $sortFilter === 'paid_desc' ? 'selected' : '' ?>>Recently Paid</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="sp-filter-actions">
+                        <a href="share_payments.php#allTransactions" class="btn-ghost" style="text-decoration:none">Reset Filters</a>
+                        <button type="submit" class="btn-primary">
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+                            Apply Filters
+                        </button>
+                    </div>
+                </div>
+            </form>
 
             <div class="table-wrap">
                 <table class="data-table">
@@ -2025,7 +2563,10 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
                 </div>
                 <div>
-                    <div class="modal-title" id="modalTitle">Transaction Details</div>
+                    <div class="modal-title-row">
+                        <div class="modal-title" id="modalTitle">Transaction Details</div>
+                        <span id="modalStatusBadge"></span>
+                    </div>
                     <div class="modal-subtitle" id="modalSubtitle">Payment information &amp; student list</div>
                 </div>
             </div>
@@ -2039,7 +2580,8 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                 <span style="font-size: 0.875rem; color: var(--color-text-muted);">Loading details…</span>
             </div>
         </div>
-        <div class="modal-footer">
+        <div class="modal-footer" id="modalFooter">
+            <div id="modalFooterLeft" style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap"></div>
             <button class="btn-ghost" onclick="closeModal()">Close</button>
         </div>
     </div>
@@ -2145,26 +2687,90 @@ function viewATCDetails(atcId) {
     window.location.href = `atc_centers.php?action=view&id=${atcId}`;
 }
 
+function formatTxnDateTime(raw) {
+    if (!raw) return '—';
+    const d = new Date(String(raw).replace(' ', 'T'));
+    if (isNaN(d.getTime())) return String(raw);
+    return d.toLocaleString('en-IN', {
+        day: '2-digit', month: 'short', year: 'numeric',
+        hour: '2-digit', minute: '2-digit', hour12: true
+    });
+}
+
+function formatInr(val, showDecimals = false) {
+    const n = Number(val || 0);
+    return '₹' + n.toLocaleString('en-IN', showDecimals
+        ? { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+        : { maximumFractionDigits: 2 });
+}
+
+function copyTxnText(text, btn) {
+    const done = () => {
+        if (!btn) return;
+        const orig = btn.innerHTML;
+        btn.classList.add('copied');
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.classList.remove('copied'); btn.innerHTML = orig; }, 1600);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(() => {});
+    } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy'); done(); } catch (_) {}
+        ta.remove();
+    }
+}
+
+function filterTxnStudents(query) {
+    const q = String(query || '').trim().toLowerCase();
+    const rows = document.querySelectorAll('#txnStuTbody tr[data-stu-search]');
+    rows.forEach(tr => {
+        tr.style.display = (!q || tr.getAttribute('data-stu-search').includes(q)) ? '' : 'none';
+    });
+}
+
 function viewTransactionDetails(txnId) {
-    const txn = transactions.find(t => t.id == txnId);
-    if (!txn) return;
+    const cachedTxn = transactions.find(t => String(t.id) === String(txnId)) || null;
+    const modal = document.getElementById('transactionModal');
+    const titleEl = document.getElementById('modalTitle');
+    const badgeEl = document.getElementById('modalStatusBadge');
+    const subEl = document.getElementById('modalSubtitle');
+    const bodyEl = document.getElementById('modalBody');
+    const footerLeft = document.getElementById('modalFooterLeft');
 
-    const studentIds = JSON.parse(txn.student_ids || '[]');
-    const statusClass = txn.status.toLowerCase();
+    const applyHeader = (t, stuCount) => {
+        const st = String(t.status || '');
+        const stCls = st.toLowerCase();
+        titleEl.textContent = `Transaction #${t.id}`;
+        badgeEl.innerHTML = st ? `<span class="badge ${escHtml(stCls)}"><span class="badge-dot"></span>${escHtml(st)}</span>` : '';
+        const parts = [t.atc_name || '—'];
+        if (t.payment_mode) parts.push(t.payment_mode);
+        if (typeof stuCount === 'number') parts.push(`${stuCount} student${stuCount === 1 ? '' : 's'}`);
+        subEl.textContent = parts.join(' · ');
+    };
 
-    document.getElementById('modalTitle').textContent = `Transaction #${txn.id}`;
-    document.getElementById('modalSubtitle').textContent = `${txn.atc_name} · ${studentIds.length} students`;
-    
-    // Set loading state
-    document.getElementById('modalBody').innerHTML = `
+    if (cachedTxn) {
+        let ids = [];
+        try { ids = JSON.parse(cachedTxn.student_ids || '[]'); } catch (_) { ids = []; }
+        applyHeader(cachedTxn, Array.isArray(ids) ? ids.length : 0);
+    } else {
+        titleEl.textContent = `Transaction #${txnId}`;
+        badgeEl.innerHTML = '';
+        subEl.textContent = 'Loading transaction…';
+    }
+    footerLeft.innerHTML = '';
+
+    bodyEl.innerHTML = `
         <div class="loading-state">
             <div class="spinner"></div>
             <span style="font-size: 0.875rem; color: var(--color-text-muted);">Loading details…</span>
         </div>
     `;
-    document.getElementById('transactionModal').classList.add('active');
+    modal.classList.add('active');
 
-    // Fetch actual student details
     const stuFd = portalFd();
     stuFd.append('action', 'get_payment_students');
     stuFd.append('payment_id', String(txnId));
@@ -2174,95 +2780,189 @@ function viewTransactionDetails(txnId) {
     })
     .then(r => r.json())
     .then(res => {
-        let studentsHtml = '';
         if (!res.success) {
-            studentsHtml = `<div style="padding:1rem;color:#dc2626">${escHtml(res.message || 'Failed to load')}</div>`;
-        } else if (res.students.length === 0) {
-            studentsHtml = `<div style="padding:1rem;color:var(--color-text-muted)">No students found.</div>`;
-        } else {
-            studentsHtml = res.students.map((s, i) => `
-                <div class="student-item" style="display:flex; justify-content:space-between; align-items:center; padding: 0.8rem 1rem; border-bottom: 1px solid var(--color-border); background: var(--color-surface-raised); border-radius: var(--radius-md); margin-bottom: 0.5rem;">
-                    <div>
-                        <div style="font-weight:700; color:var(--color-text-primary); font-size:0.9rem;">${i+1}. ${escHtml(s.student_name)}</div>
-                        <div style="font-size:0.75rem; color:var(--color-text-muted); font-family:var(--font-mono); margin-top:0.2rem;">${escHtml(s.roll_no)} &bull; ${escHtml(s.registration_id)} &bull; ${escHtml(s.course)}</div>
-                    </div>
-                    <div style="font-weight:700; color:var(--color-emerald-dark);">₹${parseFloat(s.share_amount || 0).toFixed(2)}</div>
-                </div>
-            `).join('');
+            bodyEl.innerHTML = `<div class="txn-alert-note danger">${escHtml(res.message || 'Failed to load transaction details.')}</div>`;
+            return;
+        }
+        const txn = res.transaction || cachedTxn;
+        if (!txn) {
+            bodyEl.innerHTML = `<div class="txn-alert-note danger">Payment record not found.</div>`;
+            return;
+        }
+        if (!transactions.some(t => String(t.id) === String(txn.id))) {
+            transactions.push(txn);
         }
 
-        const html = `
-            <div class="detail-section">
-                <div class="detail-section-title">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-                    Payment Information
+        const students = Array.isArray(res.students) ? res.students : [];
+        let idsCount = students.length;
+        try {
+            const parsedIds = JSON.parse(txn.student_ids || '[]');
+            if (Array.isArray(parsedIds) && parsedIds.length > idsCount) idsCount = parsedIds.length;
+        } catch (_) {}
+
+        applyHeader(txn, idsCount);
+
+        const stLower = String(txn.status || '').toLowerCase();
+        const isRzpCaptured = String(txn.razorpay_payment_id || '').startsWith('pay_');
+        const createdLabel = formatTxnDateTime(txn.created_at);
+        const paidLabel = txn.paid_at && !/\s00:00:00$/.test(String(txn.paid_at))
+            ? formatTxnDateTime(txn.paid_at)
+            : (txn.paid_at ? String(txn.paid_at).slice(0, 10) : '—');
+        const txnWhenPrimary = (txn.paid_at && !/\s00:00:00$/.test(String(txn.paid_at))) ? paidLabel : createdLabel;
+
+        let stuTotal = 0;
+        const studentsRowsHtml = students.map((s, i) => {
+            const amt = parseFloat(s.share_amount || 0);
+            stuTotal += amt;
+            const roll = String(s.roll_no || '').trim();
+            const reg = String(s.registration_id || '').trim();
+            let idLabel = '—';
+            if (roll && reg && roll.toLowerCase() !== reg.toLowerCase()) {
+                idLabel = `${escHtml(roll)}<div class="txn-stu-course" style="font-family:var(--font-mono)">${escHtml(reg)}</div>`;
+            } else if (reg || roll) {
+                idLabel = escHtml(reg || roll);
+            }
+            const searchHay = escHtml([s.student_name, roll, reg, s.course].filter(Boolean).join(' ').toLowerCase());
+            return `
+                <tr data-stu-search="${searchHay}">
+                    <td class="txn-stu-num">${i + 1}</td>
+                    <td>
+                        <div class="txn-stu-name">${escHtml(s.student_name || '—')}</div>
+                        <div class="txn-stu-course">${escHtml(s.course || '—')}</div>
+                    </td>
+                    <td class="txn-stu-id hide-sm">${idLabel}</td>
+                    <td class="txn-stu-amt">${formatInr(amt, true)}</td>
+                </tr>`;
+        }).join('');
+
+        const studentsSectionHtml = students.length === 0
+            ? `<div style="padding:1.5rem;text-align:center;color:#64748b;font-size:.84rem;border:1px dashed #cbd5e1;border-radius:12px;">No students linked to this payment.</div>`
+            : `
+                <div class="txn-stu-table-wrap">
+                    <table class="txn-stu-table">
+                        <thead>
+                            <tr>
+                                <th style="width:36px">#</th>
+                                <th>Student &amp; Course</th>
+                                <th class="hide-sm">Reg / Roll ID</th>
+                                <th>HO Share</th>
+                            </tr>
+                        </thead>
+                        <tbody id="txnStuTbody">${studentsRowsHtml}</tbody>
+                        <tfoot>
+                            <tr>
+                                <td colspan="3" class="hide-sm" style="color:#64748b;font-weight:600">
+                                    Total across ${students.length} student${students.length === 1 ? '' : 's'}
+                                    ${Math.abs(stuTotal - Number(txn.total_share_amount || 0)) >= 0.01
+                                        ? `<span style="font-weight:500;color:#b45309;margin-left:.5rem">(Captured share: ${formatInr(txn.total_share_amount, true)})</span>`
+                                        : ''}
+                                </td>
+                                <td class="txn-stu-amt">${formatInr(stuTotal, true)}</td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>`;
+
+        const failureHtml = (txn.failure_reason && ['cancelled', 'failed'].includes(stLower))
+            ? `<div class="txn-alert-note danger"><strong>Reason:</strong> ${escHtml(txn.failure_reason)}</div>` : '';
+        const remarksHtml = txn.remarks
+            ? `<div class="txn-alert-note info"><strong>Remarks:</strong> ${escHtml(txn.remarks)}</div>` : '';
+
+        const refs = [];
+        if (txn.razorpay_payment_id) refs.push({ label: 'Razorpay Payment ID', value: String(txn.razorpay_payment_id) });
+        if (txn.razorpay_order_id) refs.push({ label: 'Razorpay Order ID', value: String(txn.razorpay_order_id) });
+        const refsHtml = refs.map(r => `
+            <div class="txn-meta-cell wide">
+                <div class="txn-meta-k">${escHtml(r.label)}</div>
+                <div class="txn-ref-row">
+                    <span class="txn-ref-code">${escHtml(r.value)}</span>
+                    <button type="button" class="txn-copy-btn" data-copy="${escHtml(r.value)}" onclick="copyTxnText(this.getAttribute('data-copy'), this)">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                        Copy
+                    </button>
                 </div>
-                <div class="detail-grid">
-                    <div class="detail-item">
-                        <div class="detail-item-label">Payment ID</div>
-                        <div class="detail-item-value mono">#${txn.id}</div>
-                    </div>
-                    <div class="detail-item">
-                        <div class="detail-item-label">Status</div>
-                        <div class="detail-item-value">
-                            <span class="badge ${statusClass}"><span class="badge-dot"></span>${txn.status}</span>
-                        </div>
-                    </div>
-                    <div class="detail-item">
-                        <div class="detail-item-label">ATC Center</div>
-                        <div class="detail-item-value">${txn.atc_name}</div>
-                    </div>
-                    <div class="detail-item">
-                        <div class="detail-item-label">DLC Office</div>
-                        <div class="detail-item-value">${txn.dlc_name || '—'}</div>
-                    </div>
-                    <div class="detail-item">
-                        <div class="detail-item-label">Created</div>
-                        <div class="detail-item-value">${new Date(txn.created_at).toLocaleString('en-IN')}</div>
-                    </div>
-                    <div class="detail-item">
-                        <div class="detail-item-label">Paid At</div>
-                        <div class="detail-item-value">${txn.paid_at ? new Date(txn.paid_at).toLocaleString('en-IN') : '—'}</div>
-                    </div>
-                    <div class="detail-item">
-                        <div class="detail-item-label">Share Amount</div>
-                        <div class="detail-item-value positive">₹${Number(txn.total_share_amount).toLocaleString('en-IN')}</div>
-                    </div>
-                    <div class="detail-item">
-                        <div class="detail-item-label">Transaction Fee</div>
-                        <div class="detail-item-value">₹${Number(txn.transaction_fee).toLocaleString('en-IN')}</div>
-                    </div>
-                    <div class="detail-item">
-                        <div class="detail-item-label">Total Amount</div>
-                        <div class="detail-item-value positive"><strong>₹${Number(txn.total_amount).toLocaleString('en-IN')}</strong></div>
-                    </div>
-                    ${txn.razorpay_payment_id ? `
-                    <div class="detail-item wide">
-                        <div class="detail-item-label">Razorpay Payment ID</div>
-                        <div class="detail-item-value mono">${txn.razorpay_payment_id}</div>
-                    </div>` : ''}
+            </div>`).join('');
+
+        bodyEl.innerHTML = `
+            <div class="txn-hero">
+                <div class="txn-hero-card primary is-${escHtml(stLower)}">
+                    <div class="txn-hero-label">Total Amount</div>
+                    <div class="txn-hero-val">${formatInr(txn.total_amount)}</div>
+                    <div class="txn-hero-sub">${escHtml(txn.status || '—')} · ${escHtml(txnWhenPrimary)}</div>
+                </div>
+                <div class="txn-hero-card">
+                    <div class="txn-hero-label">HO Share</div>
+                    <div class="txn-hero-val" style="color:#059669">${formatInr(txn.total_share_amount)}</div>
+                    <div class="txn-hero-sub">${idsCount} student${idsCount === 1 ? '' : 's'}</div>
+                </div>
+                <div class="txn-hero-card">
+                    <div class="txn-hero-label">Transaction Fee</div>
+                    <div class="txn-hero-val" style="color:#475569">${formatInr(txn.transaction_fee)}</div>
+                    <div class="txn-hero-sub">Gateway / handling</div>
                 </div>
             </div>
 
-            <div class="detail-section">
-                <div class="detail-section-title">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                    Students Included (${studentIds.length})
+            ${failureHtml}
+            ${remarksHtml}
+
+            <div class="txn-meta-panel">
+                <div class="txn-meta-grid">
+                    <div class="txn-meta-cell">
+                        <div class="txn-meta-k">ATC Center</div>
+                        <div class="txn-meta-v">${escHtml(txn.atc_name || '—')}</div>
+                        ${txn.atc_district ? `<div class="txn-meta-sub">${escHtml(txn.atc_district)}</div>` : ''}
+                    </div>
+                    <div class="txn-meta-cell">
+                        <div class="txn-meta-k">DLC Office</div>
+                        <div class="txn-meta-v">${escHtml(txn.dlc_name || '—')}</div>
+                    </div>
+                    <div class="txn-meta-cell">
+                        <div class="txn-meta-k">Payment Mode</div>
+                        <div class="txn-meta-v"><span class="txn-mode-pill">${escHtml(txn.payment_mode || (isRzpCaptured ? 'Online' : '—'))}</span></div>
+                    </div>
+                    <div class="txn-meta-cell">
+                        <div class="txn-meta-k">Date &amp; Time</div>
+                        <div class="txn-meta-v">${escHtml(paidLabel !== '—' ? paidLabel : createdLabel)}</div>
+                        ${paidLabel !== '—' && paidLabel !== createdLabel ? `<div class="txn-meta-sub">Created: ${escHtml(createdLabel)}</div>` : ''}
+                    </div>
+                    ${refsHtml}
                 </div>
-                <div style="max-height: 250px; overflow-y: auto; padding-right: 0.5rem;">
-                    ${studentsHtml}
+            </div>
+
+            <div>
+                <div class="txn-stu-head">
+                    <div class="txn-stu-title">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                        Students Included
+                        <span class="txn-stu-count">${students.length}</span>
+                    </div>
+                    ${students.length > 5 ? `<input type="search" class="txn-stu-search" placeholder="Search student or ID…" oninput="filterTxnStudents(this.value)">` : ''}
                 </div>
+                ${studentsSectionHtml}
             </div>
         `;
 
-        document.getElementById('modalBody').innerHTML = html;
-    }).catch(err => {
-        document.getElementById('modalBody').innerHTML = `<div style="padding:2rem; text-align:center; color:#dc2626;">Failed to fetch details.</div>`;
+        // Contextual footer actions
+        const leftBtns = [];
+        leftBtns.push(`<button type="button" class="btn-outline" style="padding:.48rem .9rem;font-size:.82rem" onclick="closeModal();openEditSharePayment(${Number(txn.id)})">${isRzpCaptured ? 'Edit Remarks' : 'Edit Payment'}</button>`);
+        if (['cancelled', 'failed', 'pending'].includes(stLower) && txn.razorpay_order_id) {
+            leftBtns.push(`<button type="button" class="btn-outline" style="padding:.48rem .9rem;font-size:.82rem;color:#2563eb;border-color:#bfdbfe" onclick="reconcileRazorpayPayment(${Number(txn.id)}, this)">Check Razorpay</button>`);
+        }
+        footerLeft.innerHTML = leftBtns.join('');
+    }).catch(() => {
+        bodyEl.innerHTML = `<div class="txn-alert-note danger">Failed to fetch transaction details. Please try again.</div>`;
     });
 }
 
 function closeModal() {
     document.getElementById('transactionModal').classList.remove('active');
+    try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('view')) {
+            url.searchParams.delete('view');
+            history.replaceState(null, '', url.pathname + url.search);
+        }
+    } catch (_) {}
 }
 
 function closeEditShareModal() {
@@ -2438,6 +3138,44 @@ document.getElementById('editShareModal').addEventListener('click', function(e) 
 document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape') { closeModal(); closeEditShareModal(); }
 });
+
+// Filter toggle & cascading DLC / Center Type → ATC dropdown
+function toggleTxFilters() {
+    const drawer = document.getElementById('txFilterDrawer');
+    const btn = document.getElementById('txFilterToggle');
+    if (!drawer || !btn) return;
+    const isOpen = drawer.classList.toggle('open');
+    btn.classList.toggle('open', isOpen || btn.querySelectorAll('.sp-filter-badge').length > 0);
+    btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+}
+
+function filterAtcDropdown() {
+    const dlcSel = document.getElementById('flt_dlc');
+    const typeSel = document.getElementById('flt_center_type');
+    const atcSel = document.getElementById('flt_atc');
+    if (!atcSel) return;
+    const dlc = dlcSel ? dlcSel.value : 'all';
+    const type = typeSel ? typeSel.value : 'all';
+    Array.from(atcSel.options).forEach((opt, i) => {
+        if (i === 0) return;
+        const okDlc = (dlc === 'all' || opt.dataset.dlc === dlc);
+        const okType = (type === 'all' || opt.dataset.type === type);
+        const show = okDlc && okType;
+        opt.hidden = !show;
+        opt.style.display = show ? '' : 'none';
+    });
+    const cur = atcSel.options[atcSel.selectedIndex];
+    if (cur && cur.hidden) atcSel.value = 'all';
+}
+filterAtcDropdown();
+
+// Auto-open transaction modal when linked via ?view=<id> (e.g. from Admin Dashboard Recent Share Payments)
+(function autoOpenViewParam() {
+    try {
+        const viewId = parseInt(new URLSearchParams(window.location.search).get('view') || '0', 10);
+        if (viewId > 0) viewTransactionDetails(viewId);
+    } catch (_) {}
+})();
 </script>
 
 </body>
