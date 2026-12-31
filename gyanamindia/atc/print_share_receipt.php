@@ -4,10 +4,12 @@
  */
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/functions.php';
 
 requireLogin(['ATC CENTER', 'Admin']);
 
 $pdo   = getDBConnection();
+ensureIndiaTimezone($pdo);
 $role  = $_SESSION['user_role'] ?? '';
 $sessionAtcId = isset($_SESSION['atc_id']) ? (int)$_SESSION['atc_id'] : 0;
 $receiptId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
@@ -193,9 +195,9 @@ $txnDate = date('d M Y, h:i A', strtotime($txnSource));
                 ?>
                 <tr>
                     <td><?= $idx + 1 ?></td>
-                    <td><strong><?= htmlspecialchars($s['roll_no'] ?: '—') ?></strong></td>
-                    <td><?= htmlspecialchars($name) ?></td>
-                    <td><?= htmlspecialchars($s['course']) ?></td>
+                    <td><strong><?= htmlspecialchars((string)($s['roll_no'] ?: '—')) ?></strong></td>
+                    <td><?= htmlspecialchars((string)$name) ?></td>
+                    <td><?= htmlspecialchars((string)($s['course'] ?? '—')) ?></td>
                 </tr>
                 <?php endforeach; ?>
             <?php endif; ?>
