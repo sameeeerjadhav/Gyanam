@@ -1881,6 +1881,20 @@ $calendarHolidays = [
             </div>
 
             <?php if (!empty($recentSharePayments)): ?>
+            <style>
+                .sp-recent-row { cursor: pointer; transition: background .15s ease; }
+                .sp-recent-row:hover { background: #f4f7ff !important; }
+                .sp-recent-row:focus-visible { outline: 2px solid #4361ee; outline-offset: -2px; }
+                .sp-row-cta { display: inline-flex; align-items: center; gap: .3rem; color: #4361ee; font-weight: 700; font-size: .78rem; text-decoration: none; white-space: nowrap; }
+                .sp-row-cta:hover { text-decoration: underline; }
+                .sp-st-pill { display: inline-flex; align-items: center; gap: .35rem; padding: .22rem .62rem; border-radius: 99px; font-size: .74rem; font-weight: 700; white-space: nowrap; }
+                .sp-st-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+                .sp-st-pill.completed { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+                .sp-st-pill.pending { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+                .sp-st-pill.cancelled, .sp-st-pill.failed { background: #fff1f2; color: #be123c; border: 1px solid #fecdd3; }
+                .sp-recent-row .sp-chev { color: #94a3b8; transition: transform .15s ease, color .15s ease; }
+                .sp-recent-row:hover .sp-chev { color: #4361ee; transform: translateX(2px); }
+            </style>
             <div class="cc-card" style="margin-bottom:1rem">
                 <div class="cc-card-pad" style="padding-bottom:.35rem">
                     <div class="cc-card-head" style="margin-bottom:.35rem">
@@ -1897,18 +1911,41 @@ $calendarHolidays = [
                             <th>Amount</th>
                             <th>Mode</th>
                             <th>Status</th>
+                            <th style="width:36px"></th>
                         </tr>
                     </thead>
                     <tbody>
-                    <?php foreach ($recentSharePayments as $sp): ?>
-                        <tr>
+                    <?php foreach ($recentSharePayments as $sp):
+                        $spId = (int)($sp['id'] ?? 0);
+                        $spUrl = 'share_payments.php?view=' . $spId;
+                        $st = (string)($sp['status'] ?? '');
+                        $stCls = match (strtolower($st)) {
+                            'completed' => 'completed',
+                            'pending'   => 'pending',
+                            'failed'    => 'failed',
+                            'cancelled' => 'cancelled',
+                            default     => 'pending',
+                        };
+                    ?>
+                        <tr class="sp-recent-row"
+                            role="link"
+                            tabindex="0"
+                            title="Open transaction #<?= $spId ?>"
+                            onclick="if (!event.target.closest('a')) window.location.href='<?= htmlspecialchars($spUrl, ENT_QUOTES) ?>';"
+                            onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); window.location.href='<?= htmlspecialchars($spUrl, ENT_QUOTES) ?>'; }">
                             <td class="muted"><?= !empty($sp['created_at']) ? date('d M Y', strtotime($sp['created_at'])) : '—' ?></td>
-                            <td class="name"><?= htmlspecialchars($sp['atc_name'] ?? '—') ?></td>
-                            <td class="name" style="color:var(--cc-green)">₹ <?= number_format((float)$sp['total_share_amount'], 0) ?></td>
+                            <td class="name">
+                                <a href="<?= htmlspecialchars($spUrl, ENT_QUOTES) ?>" style="color:inherit;text-decoration:none;"><?= htmlspecialchars($sp['atc_name'] ?? '—') ?></a>
+                            </td>
+                            <td class="name" style="color:var(--cc-green);font-variant-numeric:tabular-nums;">₹ <?= number_format((float)$sp['total_share_amount'], 0) ?></td>
                             <td><?= htmlspecialchars($sp['payment_mode'] ?? '—') ?></td>
                             <td>
-                                <?php $st = $sp['status'] ?? ''; ?>
-                                <span class="v <?= $st === 'Completed' ? 'green' : 'orange' ?>" style="font-weight:800"><?= htmlspecialchars($st) ?></span>
+                                <span class="sp-st-pill <?= $stCls ?>"><span class="dot"></span><?= htmlspecialchars($st) ?></span>
+                            </td>
+                            <td style="text-align:right;padding-right:1rem;">
+                                <a href="<?= htmlspecialchars($spUrl, ENT_QUOTES) ?>" class="sp-row-cta" aria-label="View transaction #<?= $spId ?>">
+                                    <svg class="sp-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                                </a>
                             </td>
                         </tr>
                     <?php endforeach; ?>
