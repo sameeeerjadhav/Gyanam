@@ -245,6 +245,24 @@ $tests = [
         check(str_contains($decoded, 'Practice of Marathi Keyboard'), 'PDF must rewrite stale English keyboard wording');
         check(!str_contains($decoded, 'Practice of English Keyboard'), 'PDF must not retain Practice of English Keyboard');
     },
+    'resolveAdmissionHoShareAmount prefers latest live rate and matches reordered course titles' => static function (): void {
+        $map = [
+            'certificate course in c programming (cccp)' => 160.0,
+            'certificate course in c programming (cccp)|without material' => 160.0,
+            'certificate course in c programming (cccp)|with material' => 180.0,
+            'advanced course in financial accounting (acfa)' => 180.0,
+        ];
+        // Reordered historical title with stale snapshot 180 must resolve to latest live 160
+        same(160.0, resolveAdmissionHoShareAmount('CCCP (Certificate Course in C Programming)', $map, 0.0, 180.0, 'Without Material'));
+        // Exact live title beats stale snapshot 180
+        same(160.0, resolveAdmissionHoShareAmount('Certificate Course in C Programming (CCCP)', $map, 0.0, 180.0, 'Without Material'));
+        // Same rule as pay_share.php rate card (base live rate)
+        same(160.0, resolveAdmissionHoShareAmount('CCCP (Certificate Course in C Programming)', $map, 0.0, 180.0, 'With Material'));
+        // Discontinued course not in live catalog falls back to snapshot
+        same(250.0, resolveAdmissionHoShareAmount('Legacy Removed Course (LRC)', $map, 0.0, 250.0, 'Without Material'));
+        // Missing course and no snapshot falls back to default
+        same(100.0, resolveAdmissionHoShareAmount('Unknown Course', $map, 100.0, null, null));
+    },
 ];
 
 echo "Portal Business Rules (gyanamindia)\n";
