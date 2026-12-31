@@ -149,18 +149,17 @@ function resolveCourseShareAmount($courseName, $normalizedShareMap, $defaultShar
     if ($live > 0) {
         return $live;
     }
+    if (function_exists('resolveAdmissionHoShareAmount')) {
+        return resolveAdmissionHoShareAmount(
+            (string)$courseName,
+            is_array($normalizedShareMap) ? $normalizedShareMap : [],
+            (float)$defaultShareAmount,
+            $snapshot,
+            $materialType !== null ? (string)$materialType : null
+        );
+    }
     if ($snapshot !== null && $snapshot > 0) {
         return (float)$snapshot;
-    }
-    $key = mb_strtolower(trim((string)$courseName));
-    if ($materialType) {
-        $matKey = $key . '|' . mb_strtolower(trim((string)$materialType));
-        if ($matKey !== '' && array_key_exists($matKey, $normalizedShareMap)) {
-            return (float)$normalizedShareMap[$matKey];
-        }
-    }
-    if ($key !== '' && array_key_exists($key, $normalizedShareMap)) {
-        return (float)$normalizedShareMap[$key];
     }
     return (float)$defaultShareAmount;
 }
@@ -254,7 +253,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 
                 if ($student) {
                     $course = $student['course'];
-                    // Use snapshot (locked at admission time) if available; else live rate by material
+                    // Use latest live course share rate (matches rate card & Admin view); snapshot only as fallback
                     $snap = isset($student['ho_share_snapshot']) && $student['ho_share_snapshot'] > 0
                         ? (float)$student['ho_share_snapshot'] : null;
                     $shareAmount = resolveCourseShareAmount(

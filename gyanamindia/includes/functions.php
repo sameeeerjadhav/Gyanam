@@ -2366,7 +2366,50 @@ function buildHoShareAmountMap(PDO $pdo, ?int $atcId = null): array {
 }
 
 /**
- * Resolve HO share for one admission (snapshot preferred).
+ * Tokenize a course title into normalized short codes and bare name
+ * so reordered titles like "CCCP (Certificate Course in C Programming)"
+ * match "Certificate Course in C Programming (CCCP)".
+ *
+ * @return string[]
+ */
+function hoShareCourseTokens(string $name): array {
+    $codes = [];
+    if (preg_match_all('/\(([^)]+)\)/u', $name, $matches)) {
+        foreach ($matches[1] as $inner) {
+            $inner = mb_strtolower(trim((string)$inner));
+            if ($inner !== '') {
+                $codes[] = $inner;
+            }
+        }
+    }
+    if (preg_match('/^([A-Za-z0-9+\-]{2,16})\s*\(/u', $name, $lead)) {
+        $codes[] = mb_strtolower($lead[1]);
+    }
+    $bare = mb_strtolower(trim((string)preg_replace('/\([^)]*\)/u', ' ', $name)));
+    $bare = trim((string)preg_replace('/\s+/', ' ', $bare));
+    if ($bare !== '') {
+        $codes[] = $bare;
+    }
+    return array_values(array_unique($codes));
+}
+
+/**
+ * True when an admission course string matches an active catalog course name
+ * by exact code or stripped title.
+ */
+function hoShareCoursesMatch(string $admissionCourse, string $catalogCourse): bool {
+    $a = hoShareCourseTokens($admissionCourse);
+    $b = hoShareCourseTokens($catalogCourse);
+    if ($a === [] || $b === []) {
+        return false;
+    }
+    return count(array_intersect($a, $b)) > 0;
+}
+
+/**
+ * Resolve HO share for one admission using the latest live course rate
+ * (matching the rate card and Razorpay checkout). Falls back to
+ * ho_share_snapshot only when the course is no longer in the active catalog.
  */
 function resolveAdmissionHoShareAmount(
     string $courseName,
@@ -2375,18 +2418,28 @@ function resolveAdmissionHoShareAmount(
     $snapshot = null,
     ?string $materialType = null
 ): float {
-    if ($snapshot !== null && (float)$snapshot > 0) {
-        return (float)$snapshot;
-    }
     $key = mb_strtolower(trim($courseName));
+    if ($key !== '' && array_key_exists($key, $normalizedShareMap) && (float)$normalizedShareMap[$key] > 0) {
+        return (float)$normalizedShareMap[$key];
+    }
+    if ($key !== '') {
+        foreach ($normalizedShareMap as $mapKey => $mapVal) {
+            if (strpos((string)$mapKey, '|') !== false) {
+                continue;
+            }
+            if ((float)$mapVal > 0 && hoShareCoursesMatch($courseName, (string)$mapKey)) {
+                return (float)$mapVal;
+            }
+        }
+    }
     if ($materialType) {
         $matKey = $key . '|' . mb_strtolower(trim($materialType));
-        if ($matKey !== '' && array_key_exists($matKey, $normalizedShareMap)) {
+        if ($matKey !== '' && array_key_exists($matKey, $normalizedShareMap) && (float)$normalizedShareMap[$matKey] > 0) {
             return (float)$normalizedShareMap[$matKey];
         }
     }
-    if ($key !== '' && array_key_exists($key, $normalizedShareMap)) {
-        return (float)$normalizedShareMap[$key];
+    if ($snapshot !== null && (float)$snapshot > 0) {
+        return (float)$snapshot;
     }
     return (float)$defaultShareAmount;
 }
