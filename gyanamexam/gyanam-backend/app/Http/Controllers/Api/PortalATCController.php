@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Support\PortalAtcCentres;
+use App\Support\QuestionBankAutoAssign;
 use Illuminate\Http\Request;
 
 /**
@@ -42,9 +43,13 @@ class PortalATCController extends Controller
             'centres'   => $centres,
         ], JSON_PRETTY_PRINT));
 
+        // Auto-assign matching Question Banks to synced ATCs (respecting Admin opt-outs)
+        $autoAssigned = QuestionBankAutoAssign::syncAllFromCache();
+
         return response()->json([
-            'message' => count($centres) . ' ATC centres synced successfully.',
-            'count'   => count($centres),
+            'message'       => count($centres) . ' ATC centres synced successfully.',
+            'count'         => count($centres),
+            'qb_auto_added' => $autoAssigned,
         ]);
     }
 

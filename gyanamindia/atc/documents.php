@@ -545,7 +545,11 @@ $tabMeta = [
                     <?php if (empty($banks)): ?>
                         <tr>
                             <td colspan="5" class="table-empty">
-                                <p>No question banks for your active courses. Activate a course under Courses, then check here again.</p>
+                                <?php if (!empty($activeCourseNames)): ?>
+                                    <p>No question banks are currently assigned for your active courses. Ask Head Office to assign or check your courses.</p>
+                                <?php else: ?>
+                                    <p>No question banks for your active courses. Activate a course under Courses, then check here again.</p>
+                                <?php endif; ?>
                             </td>
                         </tr>
                     <?php else: foreach ($banks as $i => $bank):

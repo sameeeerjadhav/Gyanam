@@ -7,6 +7,7 @@ use App\Models\QuestionBank;
 use App\Models\QuestionBankAssignment;
 use App\Models\Question;
 use App\Support\PortalAtcCentres;
+use App\Support\QuestionBankAutoAssign;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 
@@ -19,6 +20,7 @@ class QuestionBankController extends Controller
     public function forCentre(Request $request)
     {
         $centreId = $this->resolveCentreId($request);
+        QuestionBankAutoAssign::ensureForCentre($centreId);
 
         $banks = QuestionBank::withCount('questions')
             ->whereHas('assignments', fn ($a) => $a->where('centre_id', $centreId))
@@ -104,7 +106,10 @@ class QuestionBankController extends Controller
 
     public function index(Request $request)
     {
-        $user  = $request->user();
+        $user = $request->user();
+        if (!$user->isAdmin() && !empty($user->centre_id)) {
+            QuestionBankAutoAssign::ensureForCentre($user->centre_id);
+        }
         $banks = QuestionBank::with(['assignments', 'creator'])
             ->withCount('questions')
             ->visibleTo($user->centre_id, $user->username)
@@ -138,10 +143,11 @@ class QuestionBankController extends Controller
         // ATC/DLC: auto-assign to their own centre
         // Admin: use provided centres, otherwise auto-assign to all IT + Typing ATCs (fallback: all synced ATCs)
         if ($user->isAdmin()) {
-            $centres = array_values(array_unique(array_filter(
+            $explicitCentres = array_values(array_unique(array_filter(
                 array_map(static fn ($c) => trim((string) $c), $data['assigned_to'] ?? []),
                 static fn ($c) => $c !== ''
             )));
+            $centres = $explicitCentres;
             if ($centres === []) {
                 $centres = array_values(array_unique(array_merge(
                     PortalAtcCentres::codesMatchingType('IT'),
@@ -152,6 +158,7 @@ class QuestionBankController extends Controller
                 }
             }
         } else {
+            $explicitCentres = [];
             $centres = array_filter([(string) $user->centre_id]);
         }
 
@@ -160,6 +167,20 @@ class QuestionBankController extends Controller
                 'question_bank_id' => $bank->id,
                 'centre_id'        => $c,
             ]);
+        }
+
+        if ($user->isAdmin()) {
+            if ($explicitCentres !== []) {
+                $matchingCodes = [];
+                foreach (PortalAtcCentres::codes() as $code) {
+                    if (PortalAtcCentres::centreAllowsSubject($code, $bank->subject)) {
+                        $matchingCodes[] = $code;
+                    }
+                }
+                QuestionBankAutoAssign::recordAssignmentChange((int) $bank->id, $explicitCentres, $matchingCodes, 'specific');
+            } else {
+                QuestionBankAutoAssign::syncAllFromCache();
+            }
         }
 
         return response()->json($this->format($bank->fresh(['questions','assignments','creator'])), 201);
@@ -185,7 +206,9 @@ class QuestionBankController extends Controller
     public function destroy(Request $request, $id)
     {
         $bank = $this->findVisible($request, $id);
+        $bankId = (int) $bank->id;
         $bank->delete();
+        QuestionBankAutoAssign::forgetBank($bankId);
         return response()->json(['message' => 'Deleted']);
     }
 
@@ -224,10 +247,19 @@ class QuestionBankController extends Controller
             )));
         }
 
+        $previous = $bank->assignments()->pluck('centre_id')
+            ->map(static fn ($c) => trim((string) $c))
+            ->filter(static fn ($c) => $c !== '')
+            ->values()
+            ->all();
+
         $bank->assignments()->delete();
         foreach ($centres as $c) {
             QuestionBankAssignment::create(['question_bank_id' => $bank->id, 'centre_id' => $c]);
         }
+
+        // Persist Admin opt-outs so future ATC syncs never re-add unselected centres
+        QuestionBankAutoAssign::recordAssignmentChange((int) $bank->id, $centres, $previous, $mode);
 
         return response()->json([
             'mode'        => $mode,

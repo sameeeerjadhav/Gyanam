@@ -936,18 +936,27 @@ function getAtcActiveCourseNames(PDO $pdo, int $atcId, bool $requireHoShare = tr
 function filterQuestionBanksByAtcActiveCourses(array $banks, array $activeCourseNames): array
 {
     $norm = static function (?string $v): string {
-        $v = trim((string)$v);
+        $v = html_entity_decode(trim((string)$v), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         if ($v === '') {
             return '';
         }
+        $v = str_replace(["\xE2\x80\x93", "\xE2\x80\x94", "\xC2\xA0", "\r", "\n", "\t"], ['-', '-', ' ', ' ', ' ', ' '], $v);
         $v = preg_replace('/\s+/u', ' ', $v) ?? $v;
-        return function_exists('mb_strtolower') ? mb_strtolower($v) : strtolower($v);
+        return function_exists('mb_strtolower') ? mb_strtolower(trim($v), 'UTF-8') : strtolower(trim($v));
+    };
+    $compact = static function (string $n): string {
+        return preg_replace('/[\s\-]+/u', '', $n) ?? $n;
     };
     $allowed = [];
+    $allowedCompact = [];
     foreach ($activeCourseNames as $name) {
         $key = $norm($name);
         if ($key !== '') {
             $allowed[$key] = true;
+            $ck = $compact($key);
+            if ($ck !== '') {
+                $allowedCompact[$ck] = true;
+            }
         }
     }
     if ($allowed === []) {
@@ -959,7 +968,11 @@ function filterQuestionBanksByAtcActiveCourses(array $banks, array $activeCourse
             continue;
         }
         $subj = $norm($b['subject'] ?? '');
-        if ($subj !== '' && isset($allowed[$subj])) {
+        if ($subj === '') {
+            continue;
+        }
+        $subjCompact = $compact($subj);
+        if (isset($allowed[$subj]) || ($subjCompact !== '' && isset($allowedCompact[$subjCompact]))) {
             $out[] = $b;
         }
     }
