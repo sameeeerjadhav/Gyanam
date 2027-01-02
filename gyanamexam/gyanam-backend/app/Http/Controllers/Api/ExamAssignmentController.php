@@ -45,6 +45,7 @@ class ExamAssignmentController extends Controller
                         'used_attempts'  => $used,
                         'remaining'      => $isDemo ? null : max(0, $maxAttempts - $used),
                         'unlimited'      => $isDemo,
+                        'unlocked'       => $isDemo || !empty($exam->pivot->assigned_by_user_id),
                         'assigned_at'    => $exam->pivot->assigned_at,
                     ];
                 });
@@ -195,7 +196,7 @@ class ExamAssignmentController extends Controller
         $user    = $request->user();
         $student = Student::findOrFail($studentId);
 
-        if ($user->centre_id && $student->centre_name !== $user->centre_id) {
+        if ($user->centre_id && strcasecmp(trim((string) $student->centre_name), trim((string) $user->centre_id)) !== 0) {
             abort(403, 'You can only modify assignments in your centre.');
         }
 
@@ -204,6 +205,10 @@ class ExamAssignmentController extends Controller
         $maxAttempts = $isDemo
             ? \App\Services\ExamCourseAssignmentService::DEMO_MAX_ATTEMPTS
             : (int) $data['max_attempts'];
+
+        if (!$student->exams()->where('exam_configs.id', $examId)->exists()) {
+            return response()->json(['message' => 'This exam is not assigned to the student yet.'], 404);
+        }
 
         $student->exams()->updateExistingPivot($examId, [
             'max_attempts' => $maxAttempts,
@@ -226,7 +231,7 @@ class ExamAssignmentController extends Controller
         $user    = $request->user();
         $student = Student::findOrFail($studentId);
 
-        if ($user->centre_id && $student->centre_name !== $user->centre_id) {
+        if ($user->centre_id && strcasecmp(trim((string) $student->centre_name), trim((string) $user->centre_id)) !== 0) {
             abort(403, 'You can only remove assignments in your centre.');
         }
 

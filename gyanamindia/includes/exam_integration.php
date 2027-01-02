@@ -571,6 +571,16 @@ function assignExamToStudent(int $examPortalStudentId, int $examId, int $maxAtte
 }
 
 /**
+ * Update allowed attempt limit for an already-assigned exam on the Exam Portal.
+ */
+function updateExamAttemptsOnPortal(int $examPortalStudentId, int $examId, int $maxAttempts): array
+{
+    return examApi_request('PUT', "/assignments/{$examPortalStudentId}/exams/{$examId}/attempts", [
+        'max_attempts' => max(1, min(10, $maxAttempts)),
+    ], false, 15);
+}
+
+/**
  * Remove an exam assignment from a student.
  *
  * @param  int $examPortalStudentId  The student's internal ID in the Exam Portal

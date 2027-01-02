@@ -405,11 +405,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     echo json_encode(['success' => false, 'message' => 'Exam is done. This schedule cannot be edited.']);
                     exit;
                 }
-                $ex = $pdo->prepare("SELECT id FROM exam_schedules WHERE admission_id = ? AND atc_id = ?");
+                $ex = $pdo->prepare("SELECT es.id, es.exam_portal_id, a.registration_id
+                                     FROM exam_schedules es
+                                     INNER JOIN admissions a ON a.id = es.admission_id AND a.atc_id = es.atc_id
+                                     WHERE es.admission_id = ? AND es.atc_id = ?");
                 $ex->execute([$admId, $atcId]);
-                if ($row = $ex->fetch()) {
+                if ($row = $ex->fetch(PDO::FETCH_ASSOC)) {
                     $pdo->prepare("UPDATE exam_schedules SET allowed_attempts = ? WHERE id = ?")->execute([$attempts, $row['id']]);
-                    echo json_encode(['success' => true, 'message' => "Attempts set to $attempts."]);
+                    $attWarn = '';
+                    $epId = intval($row['exam_portal_id'] ?? 0);
+                    $regId = trim((string)($row['registration_id'] ?? ''));
+                    if ($epId > 0 && $regId !== '' && function_exists('examIntegrationReady') && examIntegrationReady()) {
+                        try {
+                            $esRes = fetchExamStudents(true);
+                            $matchedPortalId = 0;
+                            if (!empty($esRes['success']) && !empty($esRes['data'])) {
+                                $regNeedle = strtolower($regId);
+                                foreach ($esRes['data'] as $es) {
+                                    if (strtolower(trim((string)($es['identifier'] ?? ''))) === $regNeedle && !empty($es['id'])) {
+                                        $matchedPortalId = intval($es['id']);
+                                        break;
+                                    }
+                                }
+                            } else {
+                                $attWarn = ' Could not reach Exam Portal to sync attempts.';
+                            }
+                            if ($attWarn === '' && $matchedPortalId > 0 && function_exists('updateExamAttemptsOnPortal')) {
+                                $uRes = updateExamAttemptsOnPortal($matchedPortalId, $epId, $attempts);
+                                if (empty($uRes['success'])) {
+                                    // If not assigned yet, instruct ATC to re-save schedule
+                                    $attWarn = ' Exam Portal sync failed: ' . ($uRes['error'] ?? 'unknown error') . '.';
+                                    error_log('[ExamSchedule] update_attempts failed for ' . $regId . ': ' . ($uRes['error'] ?? 'unknown'));
+                                }
+                            } elseif ($attWarn === '') {
+                                $attWarn = ' Student not found on Exam Portal. Click Edit → Save Schedule to sync.';
+                            }
+                        } catch (Exception $e) {
+                            $attWarn = ' Exam Portal sync error: ' . $e->getMessage();
+                            error_log('[ExamSchedule] update_attempts exception: ' . $e->getMessage());
+                        }
+                    }
+                    echo json_encode([
+                        'success' => true,
+                        'message' => "Attempts set to $attempts." . $attWarn,
+                        'sync_warning' => $attWarn !== '',
+                    ]);
                 } else {
                     echo json_encode(['success' => false, 'message' => 'Student not yet scheduled.']);
                 }
@@ -720,6 +760,59 @@ try {
 }
 
 // KPI variables set above from share-paid eligible students.
+
+/**
+ * Fetch live Exam Portal unlock status once per page load for scheduled rows.
+ * Returns ['available' => bool, 'has_unlocked_flag' => bool, 'students' => [regLower => [examId => bool]]].
+ */
+function examSchedulePortalUnlockMap(bool $enabled): array
+{
+    $empty = ['available' => false, 'has_unlocked_flag' => false, 'students' => []];
+    if (!$enabled || !function_exists('examIntegrationReady') || !examIntegrationReady() || !function_exists('fetchExamStudents')) {
+        return $empty;
+    }
+    try {
+        $res = fetchExamStudents(false);
+        if (empty($res['success']) || !is_array($res['data'] ?? null)) {
+            return $empty;
+        }
+        $students = [];
+        $hasUnlockedFlag = false;
+        foreach ($res['data'] as $st) {
+            if (!is_array($st)) {
+                continue;
+            }
+            $ident = strtolower(trim((string)($st['identifier'] ?? '')));
+            if ($ident === '') {
+                continue;
+            }
+            $map = [];
+            $assignments = is_array($st['assignments'] ?? null) ? $st['assignments'] : [];
+            foreach ($assignments as $a) {
+                if (!is_array($a)) {
+                    continue;
+                }
+                $eid = intval($a['exam_id'] ?? 0);
+                if ($eid <= 0) {
+                    continue;
+                }
+                if (array_key_exists('unlocked', $a)) {
+                    $hasUnlockedFlag = true;
+                    $map[$eid] = (bool)$a['unlocked'];
+                } else {
+                    $map[$eid] = null; // Older backend without unlocked flag
+                }
+            }
+            $students[$ident] = $map;
+        }
+        return ['available' => true, 'has_unlocked_flag' => $hasUnlockedFlag, 'students' => $students];
+    } catch (Throwable $e) {
+        return $empty;
+    }
+}
+
+$needUnlockBadges = ($statusFilter === 'all' || $statusFilter === 'scheduled') && !empty($allStudents);
+$portalUnlockMap = examSchedulePortalUnlockMap($needUnlockBadges);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -1718,6 +1811,18 @@ try {
                                                         Complete share payment in <a href="pay_share.php">Pay Share</a>
                                                         to schedule exams.
                                                     </p>
+                                                <?php elseif ($statusFilter === 'scheduled' && $kpiUnscheduled > 0): ?>
+                                                    <p class="es-empty-hint">
+                                                        No scheduled students yet.
+                                                        <a href="<?= htmlspecialchars($esTabUrl('unscheduled')) ?>" class="es-btn es-btn-primary" style="margin-left:.45rem;vertical-align:middle">
+                                                            View <?= $kpiUnscheduled ?> unscheduled student<?= $kpiUnscheduled === 1 ? '' : 's' ?>
+                                                        </a>
+                                                    </p>
+                                                <?php elseif ($statusFilter === 'scheduled' && $kpiUnscheduled === 0 && $kpiDone > 0): ?>
+                                                    <p class="es-empty-hint">
+                                                        All <?= $kpiDone ?> eligible student<?= $kpiDone === 1 ? '' : 's' ?> have completed their exam.
+                                                        <a href="<?= htmlspecialchars($esTabUrl('done')) ?>" class="es-btn" style="margin-left:.45rem;vertical-align:middle">View Exam Done</a>
+                                                    </p>
                                                 <?php endif; ?>
                                             </div>
                                         </td>
@@ -1782,6 +1887,35 @@ try {
                                                         <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
                                                         <?= htmlspecialchars($stu['exam_name']) ?>
                                                     </span>
+                                                    <?php
+                                                    if ($isScheduled && !$examDone && !empty($portalUnlockMap['available'])) {
+                                                        $regKey = strtolower(trim((string)($stu['registration_id'] ?? '')));
+                                                        $epKey = intval($stu['exam_portal_id'] ?? 0);
+                                                        $syncBadge = null;
+                                                        if ($regKey !== '' && $epKey > 0) {
+                                                            if (!array_key_exists($regKey, $portalUnlockMap['students'])) {
+                                                                $syncBadge = ['label' => 'Not synced', 'bg' => '#fef3c7', 'color' => '#92400e', 'border' => '#fde68a', 'title' => 'Student not found on Exam Portal. Click Edit → Save Schedule to sync.'];
+                                                            } else {
+                                                                $stExams = $portalUnlockMap['students'][$regKey];
+                                                                if (array_key_exists($epKey, $stExams) && $stExams[$epKey] === true) {
+                                                                    $syncBadge = ['label' => 'Synced', 'bg' => '#ecfdf5', 'color' => '#065f46', 'border' => '#a7f3d0', 'title' => 'Unlocked on Exam Portal'];
+                                                                } elseif (array_key_exists($epKey, $stExams) && $stExams[$epKey] === false) {
+                                                                    $syncBadge = ['label' => 'Not unlocked', 'bg' => '#fef3c7', 'color' => '#92400e', 'border' => '#fde68a', 'title' => 'Locked on Exam Portal. Click Edit → Save Schedule to unlock.'];
+                                                                } elseif ($portalUnlockMap['has_unlocked_flag'] || empty($stExams)) {
+                                                                    $syncBadge = ['label' => 'Not unlocked', 'bg' => '#fef3c7', 'color' => '#92400e', 'border' => '#fde68a', 'title' => 'Exam not unlocked on Exam Portal. Click Edit → Save Schedule.'];
+                                                                }
+                                                            }
+                                                        }
+                                                        if ($syncBadge !== null): ?>
+                                                            <div style="margin-top:.3rem">
+                                                                <span title="<?= htmlspecialchars($syncBadge['title']) ?>"
+                                                                    style="display:inline-flex;align-items:center;gap:.25rem;padding:.12rem .48rem;border-radius:999px;font-size:.66rem;font-weight:700;background:<?= $syncBadge['bg'] ?>;color:<?= $syncBadge['color'] ?>;border:1px solid <?= $syncBadge['border'] ?>">
+                                                                    <span style="width:5px;height:5px;border-radius:50%;background:<?= $syncBadge['color'] ?>"></span><?= htmlspecialchars($syncBadge['label']) ?>
+                                                                </span>
+                                                            </div>
+                                                        <?php endif;
+                                                    }
+                                                    ?>
                                                 <?php else: ?>
                                                     <span style="color:#94a3b8">—</span>
                                                 <?php endif; ?>
@@ -2732,9 +2866,9 @@ try {
                     const res = await fetch('', { method: 'POST', body: fd });
                     const data = await res.json();
                     if (data.success) {
-                        inputEl.style.borderColor = '#4ade80';
-                        esToast('Attempts updated to ' + attempts + '.');
-                        setTimeout(() => inputEl.style.borderColor = '#e2e8f0', 1500);
+                        inputEl.style.borderColor = data.sync_warning ? '#f59e0b' : '#4ade80';
+                        esToast(data.message || ('Attempts updated to ' + attempts + '.'), data.sync_warning ? 'error' : undefined);
+                        setTimeout(() => inputEl.style.borderColor = '#e2e8f0', 1800);
                     } else {
                         inputEl.style.borderColor = '#f87171';
                         esToast(data.message, 'error');
