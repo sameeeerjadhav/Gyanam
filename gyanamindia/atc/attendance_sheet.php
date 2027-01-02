@@ -147,6 +147,28 @@ if ($rows === []) {
 }
 
 $dateLabel = date('d F Y, l', strtotime($date));
+$downloadQuery = http_build_query([
+    'download' => '1',
+    'date' => $date,
+    'course' => $courseFilter,
+    'slot' => $slotFilter,
+]);
+$downloadUrl = 'attendance_sheet?' . $downloadQuery;
+
+if (isset($_GET['download']) && $_GET['download'] === '1') {
+    renderAttendanceSheetPdf([
+        'date_label' => $dateLabel,
+        'date_slug' => $date,
+        'institute' => $institute,
+        'code' => $code,
+        'course_label' => $courseFilter !== 'all' ? $courseFilter : '',
+        'slot_label' => $slotFilter !== 'all' ? $slotFilter : '',
+        'notice' => $sheetNotice,
+        'rows' => $rows,
+    ]);
+    exit;
+}
+
 $sheetMode = isset($_GET['sheet']) && $_GET['sheet'] === '1';
 if ($sheetMode) {
     renderAttendanceSheetDocument([
@@ -157,6 +179,7 @@ if ($sheetMode) {
         'slot_label' => $slotFilter !== 'all' ? $slotFilter : '',
         'notice' => $sheetNotice,
         'rows' => $rows,
+        'download_url' => $downloadUrl,
         'print' => isset($_GET['print']) && $_GET['print'] === '1',
         'toolbar' => !(isset($_GET['iframe']) && $_GET['iframe'] === '1'),
     ]);
@@ -183,11 +206,21 @@ $sheetUrl = 'attendance_sheet?' . $sheetQuery;
     <link rel="stylesheet" href="../assets/css/management.css">
     <style>
         .as-wrap { padding: 1.5rem 1.75rem 2rem; }
-        .as-bar { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-end; background: #fff; border: 1.5px solid #c7d2fe; border-radius: 14px; padding: 1rem 1.1rem; margin-bottom: 1rem; box-shadow: 0 1px 3px rgba(15,23,42,.06); }
-        .as-bar label { display: block; font-size: .72rem; font-weight: 800; color: #4338ca; margin-bottom: .3rem; }
-        .as-bar input, .as-bar select { height: 40px; min-width: 180px; border: 1.5px solid #e5e7eb; border-radius: 9px; padding: 0 .75rem; font-family: inherit; font-size: .88rem; background: #fff; color: #111827; }
-        .as-bar button, .as-bar a.btn { height: 40px; padding: 0 1rem; border-radius: 9px; border: none; background: #1e3a8a; color: #fff; font-weight: 800; font-size: .82rem; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
-        .as-bar a.ghost { background: #fff; color: #1e3a8a; border: 1.5px solid #c7d2fe; }
+        .as-bar { display: flex; flex-wrap: nowrap; gap: .55rem; align-items: flex-end; background: #fff; border: 1.5px solid #c7d2fe; border-radius: 14px; padding: .9rem 1rem; margin-bottom: 1rem; box-shadow: 0 1px 3px rgba(15,23,42,.06); overflow-x: auto; }
+        .as-bar > div { flex: 1 1 0; min-width: 115px; }
+        .as-bar > div.as-f-date { flex: 0 0 142px; min-width: 142px; }
+        .as-bar > div.as-f-slot { flex: 0 0 112px; min-width: 112px; }
+        .as-bar > div.as-f-course { flex: 1.25 1 140px; }
+        .as-bar > div.as-f-known { flex: 1.15 1 140px; }
+        .as-bar label { display: block; font-size: .7rem; font-weight: 800; color: #4338ca; margin-bottom: .3rem; white-space: nowrap; }
+        .as-bar input, .as-bar select { width: 100%; min-width: 0; height: 40px; border: 1.5px solid #e5e7eb; border-radius: 9px; padding: 0 .65rem; font-family: inherit; font-size: .84rem; background: #fff; color: #111827; }
+        .as-bar button, .as-bar a.btn { flex: 0 0 auto; white-space: nowrap; height: 40px; padding: 0 .9rem; border-radius: 9px; border: none; background: #1e3a8a; color: #fff; font-weight: 800; font-size: .82rem; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+        .as-bar button.ghost, .as-bar a.ghost { background: #fff; color: #1e3a8a; border: 1.5px solid #c7d2fe; }
+        @media print {
+            .sidebar, .top-header, .as-bar, .as-note, .sidebar-overlay { display: none !important; }
+            .dashboard-layout, .main-content, .as-wrap, .as-preview { display: block !important; margin: 0 !important; padding: 0 !important; background: #fff !important; border-radius: 0 !important; overflow: visible !important; }
+            .as-preview .as-page { margin: 0 !important; box-shadow: none !important; }
+        }
         .as-note { font-size: .82rem; color: #334155; margin: 0 0 1rem; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 10px; padding: .7rem .9rem; }
         .as-preview { border-radius: 14px; overflow: auto; }
         .as-preview .as-page,
@@ -218,11 +251,11 @@ $sheetUrl = 'attendance_sheet?' . $sheetQuery;
         </header>
         <div class="as-wrap">
             <form class="as-bar" method="get" action="attendance_sheet">
-                <div>
+                <div class="as-f-date">
                     <label for="asDate">Exam Date</label>
                     <input type="date" id="asDate" name="date" value="<?= htmlspecialchars($date) ?>" required>
                 </div>
-                <div>
+                <div class="as-f-course">
                     <label for="asCourse">Course</label>
                     <select id="asCourse" name="course">
                         <option value="all">All Courses</option>
@@ -231,7 +264,7 @@ $sheetUrl = 'attendance_sheet?' . $sheetQuery;
                         <?php endforeach; ?>
                     </select>
                 </div>
-                <div>
+                <div class="as-f-slot">
                     <label for="asSlot">Slot</label>
                     <select id="asSlot" name="slot">
                         <?php foreach (['all' => 'All Slots', 'Morning' => 'Morning', 'Afternoon' => 'Afternoon', 'Evening' => 'Evening'] as $slotValue => $slotLabel): ?>
@@ -240,7 +273,7 @@ $sheetUrl = 'attendance_sheet?' . $sheetQuery;
                     </select>
                 </div>
                 <?php if ($dates): ?>
-                <div>
+                <div class="as-f-known">
                     <label for="asKnown">Scheduled Days</label>
                     <select id="asKnown" onchange="if (this.value) { document.getElementById('asDate').value = this.value; }">
                         <option value="">Choose A Scheduled Day</option>
@@ -253,8 +286,8 @@ $sheetUrl = 'attendance_sheet?' . $sheetQuery;
                 </div>
                 <?php endif; ?>
                 <button type="submit">Generate</button>
-                <a class="btn" href="<?= htmlspecialchars($sheetUrl . '&print=1') ?>" target="_blank" rel="noopener">Download PDF</a>
-                <a class="btn ghost" href="<?= htmlspecialchars($sheetUrl) ?>" target="_blank" rel="noopener">Open Sheet</a>
+                <a class="btn" href="<?= htmlspecialchars($downloadUrl) ?>">Download PDF</a>
+                <a class="btn ghost" href="<?= htmlspecialchars($sheetUrl . '&print=1') ?>" target="_blank" rel="noopener">Print</a>
             </form>
             <p class="as-note"><?= $sheetNotice !== '' ? htmlspecialchars($sheetNotice) : (count($rows) . ' student' . (count($rows) === 1 ? '' : 's') . ' scheduled on ' . htmlspecialchars($dateLabel) . '.') ?></p>
             <div class="as-sheet as-preview">
