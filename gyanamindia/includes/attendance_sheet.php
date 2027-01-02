@@ -1,7 +1,7 @@
 <?php
 /**
  * Printable exam-day attendance sheet.
- * Columns: Roll No, Photo, Institute, Signature.
+ * Columns: Sr. No., Student Name, Course, Roll No, Student Photo, Sign.
  */
 
 function attendanceSheetTitle(string $text): string
@@ -19,11 +19,19 @@ function attendanceSheetTitle(string $text): string
 
 function attendanceSheetSampleRows(string $institute): array
 {
-    $rolls = ['6IIT28265', '6IIT28266', 'GYANAM6', '6AB28401', '6VM11022'];
+    $samples = [
+        ['roll' => '6IIT28265', 'name' => 'Aarav Sharma',    'course' => 'CCCP (Certificate Course in C Programming)'],
+        ['roll' => '6IIT28266', 'name' => 'Priya Kulkarni',  'course' => 'EXCEL PRO – Advanced Excel & Data Analytics'],
+        ['roll' => 'GYANAM6',   'name' => 'Rohan Deshmukh',  'course' => 'Certificate Course in Financial Accounting'],
+        ['roll' => '6AB28401',  'name' => 'Sneha Patil',     'course' => 'Abacus Level-1'],
+        ['roll' => '6VM11022',  'name' => 'Omkar Joshi',     'course' => 'Vedic Mathematics Level-1'],
+    ];
     $rows = [];
-    foreach ($rolls as $roll) {
+    foreach ($samples as $s) {
         $rows[] = [
-            'roll' => $roll,
+            'name' => $s['name'],
+            'course' => $s['course'],
+            'roll' => $s['roll'],
             'photo' => '',
             'institute' => $institute,
         ];
@@ -45,19 +53,21 @@ function attendanceSheetCss(): string
     .as-head { text-align: center; border-bottom: 2px solid #111; padding-bottom: 8px; margin-bottom: 10px; }
     .as-brand { font-size: 22px; font-weight: 700; line-height: 1.25; }
     .as-title { font-size: 15px; font-weight: 700; margin: 4px 0 6px; }
-    .as-meta { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 10px; }
-    .as-meta td { padding: 2px 0; }
-    .as-meta .k { width: 110px; font-weight: 700; }
+    .as-meta-row { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; font-size: 13px; margin: 2px 0 10px; }
+    .as-meta-row strong { font-weight: 700; }
+    .as-meta-note { font-size: 12.5px; margin: 0 0 8px; }
     table.as-grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
     table.as-grid th, table.as-grid td { border: 1px solid #111; vertical-align: middle; }
-    table.as-grid th { font-size: 13px; font-weight: 700; text-transform: none; padding: 6px 8px; background: #f3f4f6; }
-    table.as-grid td { padding: 6px 8px; font-size: 14px; }
-    td.roll { width: 24%; font-weight: 700; font-family: Arial, Helvetica, sans-serif; font-size: 15px; text-align: center; white-space: nowrap; letter-spacing: 0; }
-    td.photo { width: 16%; text-align: center; }
-    td.photo img, .as-nophoto { width: 72px; height: 90px; object-fit: cover; border: 1px solid #111; display: inline-block; background: #f9fafb; }
-    .as-nophoto { line-height: 90px; font: 11px Arial, sans-serif; color: #6b7280; }
-    td.inst { width: 28%; }
-    td.sign { width: 32%; height: 108px; }
+    table.as-grid th { font-size: 12px; font-weight: 700; text-transform: none; padding: 6px 6px; background: #f3f4f6; text-align: center; }
+    table.as-grid td { padding: 6px 6px; font-size: 12.5px; word-break: break-word; }
+    th.col-sr, td.sr { width: 7%; text-align: center; font-weight: 700; }
+    th.col-name, td.name { width: 22%; font-weight: 700; text-align: left; }
+    th.col-course, td.course { width: 21%; font-size: 11.5px; line-height: 1.3; text-align: left; }
+    th.col-roll, td.roll { width: 16%; font-weight: 700; font-family: Arial, Helvetica, sans-serif; font-size: 12.5px; text-align: center; white-space: nowrap; letter-spacing: 0; }
+    th.col-photo, td.photo { width: 14%; text-align: center; }
+    td.photo img, .as-nophoto { width: 60px; height: 75px; object-fit: cover; border: 1px solid #111; display: inline-block; background: #f9fafb; }
+    .as-nophoto { line-height: 75px; font: 11px Arial, sans-serif; color: #6b7280; }
+    th.col-sign, td.sign { width: 20%; height: 92px; }
     .as-foot { display: flex; justify-content: space-between; margin-top: auto; padding-top: 18px; font-size: 13px; }
     .as-signline { margin-top: 36px; border-top: 1px solid #111; width: 180px; padding-top: 4px; text-align: center; }
     .as-empty { padding: 18px 8px; text-align: center; font-size: 14px; }
@@ -88,31 +98,33 @@ function renderAttendanceSheetPages(array $opts): void
         <div class="as-brand"><?= htmlspecialchars(attendanceSheetTitle('Gyanam India Educational Services')) ?></div>
         <div class="as-title"><?= htmlspecialchars(attendanceSheetTitle('Examination Attendance Sheet')) ?></div>
     </div>
-    <table class="as-meta">
-        <tr><td class="k">Date</td><td><?= htmlspecialchars(attendanceSheetTitle($dateLabel)) ?></td></tr>
-        <tr><td class="k">Institute</td><td><?= htmlspecialchars($institute !== '' ? attendanceSheetTitle($institute) : '—') ?><?= $code !== '' ? ' (' . htmlspecialchars($code) . ')' : '' ?></td></tr>
-        <tr><td class="k">Course</td><td><?= htmlspecialchars(attendanceSheetTitle((string)($opts['course_label'] ?? '') !== '' ? (string)$opts['course_label'] : 'All Courses')) ?></td></tr>
-        <tr><td class="k">Slot</td><td><?= htmlspecialchars(attendanceSheetTitle((string)($opts['slot_label'] ?? '') !== '' ? (string)$opts['slot_label'] : 'All Slots')) ?></td></tr>
-        <tr><td class="k">Candidates</td><td><?= $count === 0 ? 'None' : (int)$count ?></td></tr>
-        <?php if ($notice !== ''): ?>
-        <tr><td class="k">Note</td><td><?= htmlspecialchars($notice) ?></td></tr>
-        <?php endif; ?>
-    </table>
+    <div class="as-meta-row">
+        <div><strong>Date:</strong> <?= htmlspecialchars(attendanceSheetTitle($dateLabel)) ?></div>
+        <div style="text-align:right"><strong>Institute:</strong> <?= htmlspecialchars($institute !== '' ? attendanceSheetTitle($institute) : '—') ?><?= $code !== '' ? ' (' . htmlspecialchars($code) . ')' : '' ?></div>
+    </div>
+    <?php if ($notice !== ''): ?>
+    <div class="as-meta-note"><strong>Note:</strong> <?= htmlspecialchars($notice) ?></div>
+    <?php endif; ?>
     <table class="as-grid">
         <thead>
             <tr>
-                <th>Roll No</th>
-                <th>Photo</th>
-                <th>Institute</th>
-                <th>Sign</th>
+                <th class="col-sr">Sr. No.</th>
+                <th class="col-name">Student Name</th>
+                <th class="col-course">Course</th>
+                <th class="col-roll">Roll No</th>
+                <th class="col-photo">Student Photo</th>
+                <th class="col-sign">Sign</th>
             </tr>
         </thead>
         <tbody>
         <?php if ($rows === []): ?>
-            <tr><td colspan="4" class="as-empty"><?= htmlspecialchars($notice !== '' ? $notice : 'No students for this day.') ?></td></tr>
+            <tr><td colspan="6" class="as-empty"><?= htmlspecialchars($notice !== '' ? $notice : 'No students for this day.') ?></td></tr>
         <?php endif; ?>
-        <?php foreach ($rows as $row): ?>
+        <?php foreach ($rows as $idx => $row): ?>
             <tr>
+                <td class="sr"><?= (int)$idx + 1 ?></td>
+                <td class="name"><?= htmlspecialchars(trim((string)($row['name'] ?? '')) !== '' ? attendanceSheetTitle((string)$row['name']) : '—') ?></td>
+                <td class="course"><?= htmlspecialchars(trim((string)($row['course'] ?? '')) !== '' ? (string)$row['course'] : '—') ?></td>
                 <td class="roll"><?= htmlspecialchars((string)($row['roll'] ?? '—')) ?></td>
                 <td class="photo">
                     <?php if (!empty($row['photo'])): ?>
@@ -121,7 +133,6 @@ function renderAttendanceSheetPages(array $opts): void
                         <span class="as-nophoto">Photo</span>
                     <?php endif; ?>
                 </td>
-                <td class="inst"><?= htmlspecialchars(attendanceSheetTitle((string)($row['institute'] ?? $institute))) ?></td>
                 <td class="sign"></td>
             </tr>
         <?php endforeach; ?>

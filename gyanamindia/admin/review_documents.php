@@ -291,7 +291,7 @@ if ($embed !== '') {
         $sampleRows = [];
         if ($atcId > 0) {
             try {
-                $sr = $pdo->prepare("SELECT roll_no, registration_id, photo FROM admissions WHERE atc_id = ? AND status = 'Active' ORDER BY roll_no ASC, registration_id ASC LIMIT 6");
+                $sr = $pdo->prepare("SELECT first_name, middle_name, last_name, course, roll_no, registration_id, photo FROM admissions WHERE atc_id = ? AND status = 'Active' ORDER BY roll_no ASC, registration_id ASC LIMIT 6");
                 $sr->execute([$atcId]);
                 foreach ($sr->fetchAll(PDO::FETCH_ASSOC) ?: [] as $student) {
                     $roll = trim((string)($student['roll_no'] ?? ''));
@@ -301,12 +301,21 @@ if ($embed !== '') {
                     if ($roll === '') {
                         continue;
                     }
+                    $name = function_exists('studentDisplayNameFrom')
+                        ? studentDisplayNameFrom($student)
+                        : preg_replace('/\s+/', ' ', trim(($student['first_name'] ?? '') . ' ' . ($student['middle_name'] ?? '') . ' ' . ($student['last_name'] ?? '')));
                     $photo = '';
                     $rel = ltrim(str_replace('\\', '/', (string)($student['photo'] ?? '')), '/');
                     if ($rel !== '' && is_file(__DIR__ . '/../' . $rel)) {
                         $photo = '../' . $rel;
                     }
-                    $sampleRows[] = ['roll' => $roll, 'photo' => $photo, 'institute' => $sampleAtcName];
+                    $sampleRows[] = [
+                        'name' => trim((string)$name) !== '' ? trim((string)$name) : '—',
+                        'course' => trim((string)($student['course'] ?? '')) !== '' ? trim((string)$student['course']) : '—',
+                        'roll' => $roll,
+                        'photo' => $photo,
+                        'institute' => $sampleAtcName,
+                    ];
                 }
             } catch (Exception $e) {
                 $sampleRows = [];

@@ -90,12 +90,17 @@ $buildRows = static function (array $students, string $institute): array {
         if ($roll === '') {
             $roll = trim((string)($student['registration_id'] ?? ''));
         }
+        $name = function_exists('studentDisplayNameFrom')
+            ? studentDisplayNameFrom($student)
+            : preg_replace('/\s+/', ' ', trim(($student['first_name'] ?? '') . ' ' . ($student['middle_name'] ?? '') . ' ' . ($student['last_name'] ?? '')));
         $photo = '';
         $rel = trim((string)($student['photo'] ?? ''));
         if ($rel !== '' && is_file(__DIR__ . '/../' . $rel)) {
             $photo = '../' . $rel;
         }
         $rows[] = [
+            'name' => trim((string)$name) !== '' ? trim((string)$name) : '—',
+            'course' => trim((string)($student['course'] ?? '')) !== '' ? trim((string)$student['course']) : '—',
             'roll' => $roll !== '' ? $roll : '—',
             'photo' => $photo,
             'institute' => $institute,
@@ -107,7 +112,7 @@ $buildRows = static function (array $students, string $institute): array {
 $rows = [];
 $sheetNotice = '';
 try {
-    $sql = "SELECT a.roll_no, a.registration_id, a.photo
+    $sql = "SELECT a.first_name, a.middle_name, a.last_name, a.course, a.roll_no, a.registration_id, a.photo
             FROM exam_schedules es
             JOIN admissions a ON a.id = es.admission_id AND a.atc_id = es.atc_id
             WHERE es.atc_id = ? AND es.exam_date = ? AND a.status = 'Active'";
@@ -203,7 +208,7 @@ $sheetUrl = 'attendance_sheet?' . $sheetQuery;
                 </button>
                 <div class="header-greeting">
                     <h2>Attendance Sheet</h2>
-                    <p>Roll number, photo, institute, and signature for one exam day</p>
+                    <p>Sr. no., student name, course, roll no, photo, and signature for one exam day</p>
                 </div>
             </div>
             <div class="header-right">
