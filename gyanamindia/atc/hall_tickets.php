@@ -1379,39 +1379,23 @@ function buildHallTicketWhatsAppMsg(student, extraNote) {
     const addr = [atcDetails.address, atcDetails.city, atcDetails.district, atcDetails.state]
         .filter(Boolean).join(', ') + (atcDetails.pin_code ? ' - ' + atcDetails.pin_code : '');
     const note = String(extraNote || '').trim();
-    // Unicode escapes so emojis survive even if the PHP page is served with a wrong charset.
-    const e = {
-        ticket: '\u{1F3AB}',
-        line: '\u{2501}'.repeat(20),
-        person: '\u{1F464}',
-        id: '\u{1F194}',
-        books: '\u{1F4DA}',
-        date: '\u{1F4C5}',
-        clock: '\u{23F0}',
-        slot: '\u{1F5D3}',
-        school: '\u{1F3EB}',
-        pin: '\u{1F4CD}',
-        warn: '\u{26A0}\u{FE0F}',
-        key: '\u{1F511}',
-        note: '\u{1F4CC}',
-        dash: '\u{2014}',
-    };
+    const dash = '-';
 
-    let msg = `${e.ticket} *EXAMINATION HALL TICKET*\n`;
-    msg += `${e.line}\n\n`;
+    let msg = `*EXAM DETAILS*\n`;
+    msg += `--------------------\n\n`;
     msg += `Dear *${fullName}*,\n\n`;
-    msg += `Please find your hall ticket details below. Carry this message / print to the exam centre.\n\n`;
-    msg += `${e.person} *Candidate:* ${fullName}\n`;
-    msg += `${e.id} *Registration / Exam User ID:* ${regNo}\n`;
-    msg += `${e.books} *Course:* ${student.course || e.dash}\n\n`;
-    msg += `${e.date} *Exam Date:* ${sched.date}\n`;
-    msg += `${e.clock} *Exam Time:* ${sched.time}\n`;
-    msg += `${e.slot} *Slot:* ${sched.slot || e.dash}\n`;
-    msg += `${e.school} *Centre:* ${centre}\n`;
-    if (addr) msg += `${e.pin} *Address:* ${addr}\n`;
-    msg += `\n${e.warn} Report 30 minutes early. Bring original photo ID with this hall ticket.\n`;
-    msg += `${e.key} Login at https://exam.gyanamindia.com with User ID: *${regNo}*\n`;
-    if (note) msg += `\n${e.note} ${note}\n`;
+    msg += `Please find your exam details below. Carry this message / print to the exam centre.\n\n`;
+    msg += `*Candidate:* ${fullName}\n`;
+    msg += `*Registration / Exam User ID:* ${regNo}\n`;
+    msg += `*Course:* ${student.course || dash}\n\n`;
+    msg += `*Exam Date:* ${sched.date}\n`;
+    msg += `*Exam Time:* ${sched.time}\n`;
+    msg += `*Slot:* ${sched.slot || dash}\n`;
+    msg += `*Centre:* ${centre}\n`;
+    if (addr) msg += `*Address:* ${addr}\n`;
+    msg += `\nReport 30 minutes early. Bring original photo ID with this message.\n`;
+    msg += `Login at https://exam.gyanamindia.com with User ID: *${regNo}*\n`;
+    if (note) msg += `\n*Note:* ${note}\n`;
     msg += `\nRegards,\n${centre}\nGyanam Institute of Information Technology (GIIT)`;
     return msg;
 }
