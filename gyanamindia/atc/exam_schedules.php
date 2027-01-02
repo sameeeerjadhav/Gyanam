@@ -2520,6 +2520,22 @@ try {
         }
         
     </script>
+    <script src="../assets/js/table-sort.js"></script>
+    <script>
+        GyanamTableSort({
+            table: '#esTable',
+            cols: [
+                { index: 2,  type: 'text',   dir: 'asc' },
+                { index: 3,  type: 'text',   dir: 'asc' },
+                { index: 4,  type: 'text',   dir: 'asc' },
+                { index: 5,  type: 'text',   dir: 'asc' },
+                { index: 6,  type: 'date',   dir: 'desc' },
+                { index: 8,  type: 'text',   dir: 'asc' },
+                { index: 9,  type: 'number', dir: 'desc' },
+                { index: 10, type: 'text',   dir: 'asc' }
+            ]
+        });
+    </script>
 </body>
 
 </html>

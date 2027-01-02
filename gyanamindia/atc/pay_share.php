@@ -1205,5 +1205,30 @@ input[type="checkbox"] {
     }
 }
 </style>
+<script src="../assets/js/table-sort.js"></script>
+<script>
+GyanamTableSort({
+    table: '#dueTable',
+    cols: [
+        { index: 1, type: 'text',   dir: 'asc' },
+        { index: 2, type: 'text',   dir: 'asc' },
+        { index: 3, type: 'text',   dir: 'asc' },
+        { index: 4, type: 'text',   dir: 'asc' },
+        { index: 5, type: 'number', dir: 'desc' },
+        { index: 6, type: 'text',   dir: 'asc' }
+    ]
+});
+GyanamTableSort({
+    table: '#paidTable',
+    cols: [
+        { index: 0, type: 'text',   dir: 'asc' },
+        { index: 1, type: 'text',   dir: 'asc' },
+        { index: 2, type: 'text',   dir: 'asc' },
+        { index: 3, type: 'text',   dir: 'asc' },
+        { index: 4, type: 'number', dir: 'desc' },
+        { index: 5, type: 'text',   dir: 'asc' }
+    ]
+});
+</script>
 </body>
 </html>

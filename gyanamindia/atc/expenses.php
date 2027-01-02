@@ -696,5 +696,20 @@ function openExpenseModal(row) {
 syncExpenseReference(document.querySelector('#exModal form'));
 </script>
 <script src="../assets/js/dashboard.js"></script>
+<script src="../assets/js/table-sort.js"></script>
+<script>
+GyanamTableSort({
+    table: 'table.ex-table',
+    cols: [
+        { index: 0, type: 'date',   dir: 'desc' },
+        { index: 1, type: 'text',   dir: 'asc' },
+        { index: 2, type: 'text',   dir: 'asc' },
+        { index: 3, type: 'text',   dir: 'asc' },
+        { index: 4, type: 'text',   dir: 'asc' },
+        { index: 6, type: 'text',   dir: 'asc' },
+        { index: 7, type: 'number', dir: 'desc' }
+    ]
+});
+</script>
 </body>
 </html>

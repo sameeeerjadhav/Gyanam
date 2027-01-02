@@ -1239,5 +1239,18 @@ function printInquiries() {
     setTimeout(() => { w.print(); w.close(); }, 400);
 }
 </script>
+<script src="../assets/js/table-sort.js"></script>
+<script>
+GyanamTableSort({
+    table: '#inquiryTable',
+    cols: [
+        { index: 0, type: 'text', dir: 'asc' },
+        { index: 2, type: 'text', dir: 'asc' },
+        { index: 3, type: 'text', dir: 'asc' },
+        { index: 4, type: 'date', dir: 'desc' },
+        { index: 5, type: 'text', dir: 'asc' }
+    ]
+});
+</script>
 </body>
 </html>
