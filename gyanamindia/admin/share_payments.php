@@ -424,6 +424,84 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 
 // Filters (validated; empty date means no bound)
 ensureSharePaymentSchema($pdo);
+if (function_exists('ensureIndiaTimezone')) {
+    ensureIndiaTimezone($pdo);
+}
+
+// Dedicated full-page transaction view (?view=<id>)
+$viewTxnId = (isset($_GET['view']) && ctype_digit((string)$_GET['view'])) ? (int)$_GET['view'] : 0;
+$viewTxn = null;
+$viewTxnStudents = [];
+$viewTxnStuTotal = 0.0;
+$viewTxnIdsCount = 0;
+if ($viewTxnId > 0) {
+    $vtStmt = $pdo->prepare("
+        SELECT sp.*,
+               atc.name AS atc_name,
+               atc.district AS atc_district,
+               atc.atc_code AS atc_code,
+               atc.mobile AS atc_mobile,
+               dlc.name AS dlc_name
+        FROM share_payments sp
+        JOIN atc_centers atc ON sp.atc_id = atc.id
+        LEFT JOIN dlc_offices dlc ON atc.dlc_id = dlc.id
+        WHERE sp.id = ?
+        LIMIT 1
+    ");
+    $vtStmt->execute([$viewTxnId]);
+    $viewTxn = $vtStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+    if ($viewTxn) {
+        $vtIds = json_decode((string)($viewTxn['student_ids'] ?? '[]'), true);
+        if (!is_array($vtIds)) $vtIds = [];
+        $vtIds = array_values(array_filter(array_map('intval', $vtIds), static fn($id) => $id > 0));
+        $viewTxnIdsCount = count($vtIds);
+        if (!empty($vtIds)) {
+            ensureHoShareSnapshotColumn($pdo);
+            $vtIn = implode(',', array_fill(0, count($vtIds), '?'));
+            $vtStuStmt = $pdo->prepare("
+                SELECT a.id, a.atc_id, a.roll_no, a.registration_id, a.course, a.material_type,
+                       a.first_name, a.middle_name, a.last_name,
+                       COALESCE(a.ho_share_snapshot, 0) AS ho_share_snapshot
+                FROM admissions a
+                WHERE a.id IN ($vtIn)
+                ORDER BY FIELD(a.id, $vtIn)
+            ");
+            $vtStuStmt->execute(array_merge($vtIds, $vtIds));
+            $vtRows = $vtStuStmt->fetchAll(PDO::FETCH_ASSOC);
+            $vtPackCache = [];
+            foreach ($vtRows as $s) {
+                $sAtc = (int)($s['atc_id'] ?? 0);
+                if (!isset($vtPackCache[$sAtc])) {
+                    $vtPackCache[$sAtc] = buildHoShareAmountMap($pdo, $sAtc > 0 ? $sAtc : null);
+                }
+                $pack = $vtPackCache[$sAtc];
+                $snap = ((float)$s['ho_share_snapshot'] > 0) ? (float)$s['ho_share_snapshot'] : null;
+                $amt = resolveAdmissionHoShareAmount(
+                    (string)($s['course'] ?? ''),
+                    $pack['map'],
+                    (float)$pack['default'],
+                    $snap,
+                    $s['material_type'] ?? null
+                );
+                $viewTxnStuTotal += $amt;
+                $dispName = function_exists('studentDisplayNameFrom')
+                    ? studentDisplayNameFrom($s)
+                    : preg_replace('/\s+/', ' ', trim(($s['first_name'] ?? '') . ' ' . ($s['middle_name'] ?? '') . ' ' . ($s['last_name'] ?? '')));
+                $viewTxnStudents[] = [
+                    'id' => (int)$s['id'],
+                    'roll_no' => (string)($s['roll_no'] ?? ''),
+                    'registration_id' => (string)($s['registration_id'] ?? ''),
+                    'student_name' => $dispName,
+                    'course' => (string)($s['course'] ?? ''),
+                    'share_amount' => $amt,
+                ];
+            }
+            if (count($viewTxnStudents) > $viewTxnIdsCount) {
+                $viewTxnIdsCount = count($viewTxnStudents);
+            }
+        }
+    }
+}
 $searchQuery = trim((string)($_GET['search'] ?? ''));
 $rawDlc = trim((string)($_GET['dlc'] ?? 'all'));
 $dlcFilter = ($rawDlc !== 'all' && ctype_digit($rawDlc) && (int)$rawDlc > 0) ? (string)(int)$rawDlc : 'all';
@@ -442,16 +520,37 @@ $allowedStatuses = ['all', 'Completed', 'Pending', 'Failed', 'Cancelled'];
 $rawStatus = trim((string)($_GET['status'] ?? 'all'));
 $statusFilter = in_array($rawStatus, $allowedStatuses, true) ? $rawStatus : 'all';
 
-$allowedSorts = ['id_desc', 'id_asc', 'amt_desc', 'amt_asc', 'paid_desc'];
+$stuCountSql = "CASE WHEN JSON_VALID(sp.student_ids) THEN JSON_LENGTH(sp.student_ids) ELSE 0 END";
+$allowedSorts = ['id_desc', 'id_asc', 'amt_desc', 'amt_asc', 'paid_desc', 'atc_asc', 'atc_desc', 'stu_desc', 'stu_asc'];
 $rawSort = trim((string)($_GET['sort'] ?? 'id_desc'));
 $sortFilter = in_array($rawSort, $allowedSorts, true) ? $rawSort : 'id_desc';
 $orderBySql = match ($sortFilter) {
     'id_asc'    => 'sp.id ASC',
     'amt_desc'  => 'sp.total_amount DESC, sp.id DESC',
     'amt_asc'   => 'sp.total_amount ASC, sp.id DESC',
+    'atc_asc'   => 'atc.name ASC, sp.id DESC',
+    'atc_desc'  => 'atc.name DESC, sp.id DESC',
+    'stu_desc'  => "$stuCountSql DESC, sp.id DESC",
+    'stu_asc'   => "$stuCountSql ASC, sp.id DESC",
     'paid_desc' => 'COALESCE(sp.paid_at, sp.created_at) DESC, sp.id DESC',
     default     => 'sp.id DESC',
 };
+
+$stuMinRaw = trim((string)($_GET['stu_min'] ?? ''));
+$stuMaxRaw = trim((string)($_GET['stu_max'] ?? ''));
+$stuMin = ($stuMinRaw !== '' && ctype_digit($stuMinRaw)) ? (int)$stuMinRaw : null;
+$stuMax = ($stuMaxRaw !== '' && ctype_digit($stuMaxRaw)) ? (int)$stuMaxRaw : null;
+if ($stuMin !== null && $stuMax !== null && $stuMin > $stuMax) {
+    [$stuMin, $stuMax] = [$stuMax, $stuMin];
+}
+
+$amtMinRaw = trim((string)($_GET['amt_min'] ?? ''));
+$amtMaxRaw = trim((string)($_GET['amt_max'] ?? ''));
+$amtMin = ($amtMinRaw !== '' && is_numeric($amtMinRaw) && (float)$amtMinRaw >= 0) ? (float)$amtMinRaw : null;
+$amtMax = ($amtMaxRaw !== '' && is_numeric($amtMaxRaw) && (float)$amtMaxRaw >= 0) ? (float)$amtMaxRaw : null;
+if ($amtMin !== null && $amtMax !== null && $amtMin > $amtMax) {
+    [$amtMin, $amtMax] = [$amtMax, $amtMin];
+}
 
 $validDate = static function (?string $d): string {
     $d = trim((string)$d);
@@ -474,7 +573,26 @@ if ($modeFilter !== 'all') $activeFilterCount++;
 if ($statusFilter !== 'all') $activeFilterCount++;
 if ($dateFrom !== '') $activeFilterCount++;
 if ($dateTo !== '') $activeFilterCount++;
+if ($stuMin !== null) $activeFilterCount++;
+if ($stuMax !== null) $activeFilterCount++;
+if ($amtMin !== null) $activeFilterCount++;
+if ($amtMax !== null) $activeFilterCount++;
 if ($sortFilter !== 'id_desc') $activeFilterCount++;
+
+// Build column-header sort links preserving all current filters
+$txSortUrl = static function (string $nextSort): string {
+    $q = $_GET;
+    $q['sort'] = $nextSort;
+    unset($q['page'], $q['view']);
+    return 'share_payments.php?' . http_build_query($q) . '#allTransactions';
+};
+$renderSortHeader = static function (string $label, string $colKey, string $defaultDir = 'asc'): string {
+    return '<button type="button" class="th-sort-link" data-sort-col="' . htmlspecialchars($colKey, ENT_QUOTES, 'UTF-8')
+         . '" data-default-dir="' . htmlspecialchars($defaultDir, ENT_QUOTES, 'UTF-8')
+         . '" onclick="sortTxTable(this)" title="Sort by ' . htmlspecialchars($label, ENT_QUOTES, 'UTF-8') . ' (click 3× to reset)">'
+         . htmlspecialchars($label, ENT_QUOTES, 'UTF-8')
+         . ' <span class="th-sort-arrow">↕</span></button>';
+};
 
 // Fetch DLC offices & center types for cascading filters
 $dlcList = [];
@@ -602,6 +720,22 @@ if ($atcFilter !== 'all') {
     $txWhere .= ' AND sp.atc_id = ?';
     $params[] = (int)$atcFilter;
 }
+if ($stuMin !== null) {
+    $txWhere .= " AND ($stuCountSql) >= ?";
+    $params[] = $stuMin;
+}
+if ($stuMax !== null) {
+    $txWhere .= " AND ($stuCountSql) <= ?";
+    $params[] = $stuMax;
+}
+if ($amtMin !== null) {
+    $txWhere .= ' AND sp.total_amount >= ?';
+    $params[] = $amtMin;
+}
+if ($amtMax !== null) {
+    $txWhere .= ' AND sp.total_amount <= ?';
+    $params[] = $amtMax;
+}
 if ($searchQuery !== '') {
     $cleanSearch = ltrim($searchQuery, '#');
     $like = '%' . $cleanSearch . '%';
@@ -664,6 +798,8 @@ if ($isExportCsv) {
         'Status: ' . $statusFilter,
         'From: ' . ($dateFrom !== '' ? $dateFrom : 'All'),
         'To: ' . ($dateTo !== '' ? $dateTo : 'All'),
+        'Students: ' . ($stuMin ?? '0') . '-' . ($stuMax ?? 'Any'),
+        'Total: ' . ($amtMin ?? '0') . '-' . ($amtMax ?? 'Any'),
         'Sort: ' . $sortFilter,
     ]);
     fputcsv($out, ['ATC Center', 'District', 'DLC Office', 'Active Students', 'Paid Students', 'Remaining', 'Progress %', 'Transactions', 'Share Paid (INR)', 'Fees Paid (INR)']);
@@ -1145,6 +1281,31 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
             border-top: 1px solid var(--color-border);
             background: var(--color-surface-raised);
         }
+        .th-sort-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.3rem;
+            background: none;
+            border: none;
+            padding: 0;
+            font: inherit;
+            text-transform: inherit;
+            letter-spacing: inherit;
+            color: inherit;
+            text-decoration: none;
+            cursor: pointer;
+            transition: color .15s;
+            white-space: nowrap;
+        }
+        .th-sort-link:hover { color: #4338ca; }
+        .th-sort-link.active { color: #4338ca; }
+        .th-sort-arrow {
+            font-size: 0.72rem;
+            opacity: 0.45;
+            font-weight: 800;
+        }
+        .th-sort-link:hover .th-sort-arrow,
+        .th-sort-link.active .th-sort-arrow { opacity: 1; }
         @media (max-width: 1024px) {
             .filter-panel-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
@@ -1437,18 +1598,29 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
         .badge.cancelled .badge-dot { background: var(--color-rose); }
 
         /* Action button */
+        .sp-actions-row {
+            display: inline-flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 0.35rem;
+            flex-wrap: nowrap;
+        }
         .btn-action {
-            width: 34px;
-            height: 34px;
-            display: flex;
+            width: 32px;
+            height: 32px;
+            display: inline-flex;
             align-items: center;
             justify-content: center;
+            flex-shrink: 0;
             background: var(--color-surface-raised);
             border: 1.5px solid var(--color-border);
             border-radius: var(--radius-md);
             cursor: pointer;
             transition: all 0.2s ease;
         }
+        .btn-action.danger svg { stroke: #be123c; }
+        .btn-action.danger:hover { background: #fff1f2; border-color: #fda4af; }
+        .btn-action.danger:hover svg { stroke: #9f1239; }
 
         .btn-action:hover {
             background: var(--color-indigo-soft);
@@ -1966,12 +2138,66 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
             font-size: 0.82rem;
             color: #0f172a;
         }
+        .txn-page-topbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+            margin-bottom: 1.15rem;
+        }
+        .txn-back-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.45rem;
+            padding: 0.5rem 0.9rem;
+            border-radius: 10px;
+            border: 1.5px solid var(--color-border);
+            background: #fff;
+            color: var(--color-text-primary);
+            font-size: 0.83rem;
+            font-weight: 700;
+            text-decoration: none;
+            transition: all .15s;
+        }
+        .txn-back-link:hover { border-color: #c7d2fe; background: #f8faff; color: #4338ca; }
+        .txn-page-actions {
+            display: flex;
+            align-items: center;
+            gap: 0.55rem;
+            flex-wrap: wrap;
+        }
+        .txn-page-card {
+            background: #fff;
+            border: 1px solid var(--color-border);
+            border-radius: 18px;
+            box-shadow: var(--shadow-sm);
+            overflow: hidden;
+            margin-bottom: 1.25rem;
+        }
+        .txn-page-card-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 1rem;
+            flex-wrap: wrap;
+            padding: 1.25rem 1.5rem;
+            border-bottom: 1px solid var(--color-border);
+            background: linear-gradient(135deg, #ffffff 0%, #f8faff 100%);
+        }
+        .txn-page-card-body {
+            padding: 1.35rem 1.5rem;
+        }
+        @media print {
+            .txn-page-topbar, .sp-filter-toolbar, .sp-filter-drawer { display: none !important; }
+        }
         @media (max-width: 640px) {
             .txn-hero { grid-template-columns: 1fr; }
             .txn-meta-grid { grid-template-columns: 1fr; }
             .txn-meta-cell { border-right: none; }
             .txn-stu-search { width: 100%; }
             .txn-stu-table .hide-sm { display: none; }
+            .txn-page-card-head, .txn-page-card-body { padding: 1rem; }
         }
 
         /* Modal Content */
@@ -2130,8 +2356,8 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
                 </button>
                 <div class="header-greeting">
-                    <h2>Share Payments</h2>
-                    <p>Track & manage ATC share payments</p>
+                    <h2><?= $viewTxnId > 0 ? 'Transaction #' . $viewTxnId : 'Share Payments' ?></h2>
+                    <p><?= $viewTxnId > 0 ? 'Payment details &amp; included students' : 'Track &amp; manage ATC share payments' ?></p>
                 </div>
             </div>
             <div class="header-right">
@@ -2141,6 +2367,228 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
         </header>
 
         <div class="page-content">
+
+            <?php if ($viewTxnId > 0): ?>
+                <div class="txn-page-topbar">
+                    <a href="share_payments.php" class="txn-back-link">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+                        Back to Share Payments
+                    </a>
+                    <?php if ($viewTxn):
+                        $vtStatus = (string)($viewTxn['status'] ?? '');
+                        $vtStatusLower = strtolower($vtStatus);
+                        $vtIsRzpCaptured = str_starts_with((string)($viewTxn['razorpay_payment_id'] ?? ''), 'pay_');
+                    ?>
+                    <div class="txn-page-actions">
+                        <?php if ($vtStatus === 'Completed'): ?>
+                        <a href="../atc/print_share_receipt.php?id=<?= (int)$viewTxn['id'] ?>" target="_blank" rel="noopener" class="btn-outline" style="text-decoration:none;height:38px;display:inline-flex;align-items:center;gap:.4rem">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+                            Print Receipt
+                        </a>
+                        <?php endif; ?>
+                        <button type="button" class="btn-outline" style="height:38px" onclick="openEditSharePayment(<?= (int)$viewTxn['id'] ?>)">
+                            <?= $vtIsRzpCaptured ? 'Edit Remarks' : 'Edit Payment' ?>
+                        </button>
+                        <?php if (in_array($vtStatus, ['Cancelled', 'Failed', 'Pending'], true) && !empty($viewTxn['razorpay_order_id'])): ?>
+                        <button type="button" class="btn-outline" style="height:38px;color:#2563eb;border-color:#bfdbfe" onclick="reconcileRazorpayPayment(<?= (int)$viewTxn['id'] ?>, this)">
+                            Check Razorpay
+                        </button>
+                        <?php endif; ?>
+                        <?php if (!$vtIsRzpCaptured): ?>
+                        <button type="button" class="btn-outline" style="height:38px;color:#be123c;border-color:#fecdd3" onclick="deleteSharePayment(<?= (int)$viewTxn['id'] ?>)">
+                            Delete / Void
+                        </button>
+                        <?php endif; ?>
+                    </div>
+                    <?php endif; ?>
+                </div>
+
+                <?php if (!$viewTxn): ?>
+                    <div class="txn-page-card">
+                        <div class="txn-page-card-body" style="text-align:center;padding:3rem 1.5rem">
+                            <div class="empty-title" style="margin-bottom:.4rem">Transaction #<?= (int)$viewTxnId ?> not found</div>
+                            <div class="empty-sub" style="margin-bottom:1.25rem">This payment record may have been deleted or the ID is invalid.</div>
+                            <a href="share_payments.php" class="btn-primary" style="text-decoration:none;display:inline-flex">Return to Share Payments</a>
+                        </div>
+                    </div>
+                <?php else:
+                    $vtCreatedFmt = !empty($viewTxn['created_at']) ? date('d M Y, h:i A', strtotime((string)$viewTxn['created_at'])) : '—';
+                    $vtPaidRaw = (string)($viewTxn['paid_at'] ?? '');
+                    $vtPaidHasTime = ($vtPaidRaw !== '' && !preg_match('/\s00:00:00$/', $vtPaidRaw));
+                    $vtPaidFmt = $vtPaidHasTime ? date('d M Y, h:i A', strtotime($vtPaidRaw)) : ($vtPaidRaw !== '' ? date('d M Y', strtotime($vtPaidRaw)) : '—');
+                    $vtPrimaryWhen = $vtPaidHasTime ? $vtPaidFmt : $vtCreatedFmt;
+                    $vtMode = (string)($viewTxn['payment_mode'] ?? ($vtIsRzpCaptured ? 'Online' : '—'));
+                    $vtRefs = [];
+                    if (!empty($viewTxn['razorpay_payment_id'])) {
+                        $vtRefs[] = ['label' => 'Razorpay Payment ID', 'value' => (string)$viewTxn['razorpay_payment_id']];
+                    }
+                    if (!empty($viewTxn['razorpay_order_id'])) {
+                        $vtRefs[] = ['label' => 'Razorpay Order ID', 'value' => (string)$viewTxn['razorpay_order_id']];
+                    }
+                ?>
+                    <!-- Summary Card -->
+                    <div class="txn-page-card">
+                        <div class="txn-page-card-head">
+                            <div class="modal-header-left">
+                                <div class="modal-icon">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+                                </div>
+                                <div>
+                                    <div class="modal-title-row">
+                                        <h1 style="margin:0;font-size:1.35rem;font-weight:800;color:#0f172a;letter-spacing:-0.02em">Transaction #<?= (int)$viewTxn['id'] ?></h1>
+                                        <span class="badge <?= htmlspecialchars($vtStatusLower) ?>"><span class="badge-dot"></span><?= htmlspecialchars($vtStatus) ?></span>
+                                    </div>
+                                    <div class="modal-subtitle" style="font-size:.86rem;margin-top:.2rem">
+                                        <?= htmlspecialchars((string)($viewTxn['atc_name'] ?? '—')) ?> · <?= htmlspecialchars($vtMode) ?> · <?= (int)$viewTxnIdsCount ?> student<?= $viewTxnIdsCount === 1 ? '' : 's' ?>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="txn-page-card-body">
+                            <div class="txn-hero">
+                                <div class="txn-hero-card primary is-<?= htmlspecialchars($vtStatusLower) ?>">
+                                    <div class="txn-hero-label">Total Amount</div>
+                                    <div class="txn-hero-val">₹<?= number_format((float)$viewTxn['total_amount'], 0) ?></div>
+                                    <div class="txn-hero-sub"><?= htmlspecialchars($vtStatus) ?> · <?= htmlspecialchars($vtPrimaryWhen) ?></div>
+                                </div>
+                                <div class="txn-hero-card">
+                                    <div class="txn-hero-label">HO Share</div>
+                                    <div class="txn-hero-val" style="color:#059669">₹<?= number_format((float)$viewTxn['total_share_amount'], 0) ?></div>
+                                    <div class="txn-hero-sub"><?= (int)$viewTxnIdsCount ?> student<?= $viewTxnIdsCount === 1 ? '' : 's' ?></div>
+                                </div>
+                                <div class="txn-hero-card">
+                                    <div class="txn-hero-label">Transaction Fee</div>
+                                    <div class="txn-hero-val" style="color:#475569">₹<?= number_format((float)$viewTxn['transaction_fee'], 0) ?></div>
+                                    <div class="txn-hero-sub">Gateway / handling</div>
+                                </div>
+                            </div>
+
+                            <?php if (!empty($viewTxn['failure_reason']) && in_array($vtStatusLower, ['cancelled', 'failed'], true)): ?>
+                                <div class="txn-alert-note danger"><strong>Reason:</strong> <?= htmlspecialchars((string)$viewTxn['failure_reason']) ?></div>
+                            <?php endif; ?>
+                            <?php if (!empty($viewTxn['remarks'])): ?>
+                                <div class="txn-alert-note info"><strong>Remarks:</strong> <?= htmlspecialchars((string)$viewTxn['remarks']) ?></div>
+                            <?php endif; ?>
+
+                            <div class="txn-meta-panel" style="margin-bottom:0">
+                                <div class="txn-meta-grid">
+                                    <div class="txn-meta-cell">
+                                        <div class="txn-meta-k">ATC Center</div>
+                                        <div class="txn-meta-v">
+                                            <a href="atc_view.php?id=<?= (int)$viewTxn['atc_id'] ?>" style="color:#1e293b;text-decoration:none" onmouseover="this.style.color='#4338ca'" onmouseout="this.style.color='#1e293b'">
+                                                <?= htmlspecialchars((string)($viewTxn['atc_name'] ?? '—')) ?>
+                                            </a>
+                                        </div>
+                                        <?php
+                                        $atcSub = array_filter([
+                                            !empty($viewTxn['atc_code']) ? $viewTxn['atc_code'] : null,
+                                            !empty($viewTxn['atc_district']) ? $viewTxn['atc_district'] : null,
+                                            !empty($viewTxn['atc_mobile']) ? $viewTxn['atc_mobile'] : null,
+                                        ]);
+                                        if (!empty($atcSub)): ?>
+                                            <div class="txn-meta-sub"><?= htmlspecialchars(implode(' · ', $atcSub)) ?></div>
+                                        <?php endif; ?>
+                                    </div>
+                                    <div class="txn-meta-cell">
+                                        <div class="txn-meta-k">DLC Office</div>
+                                        <div class="txn-meta-v"><?= htmlspecialchars((string)($viewTxn['dlc_name'] ?? '—')) ?></div>
+                                    </div>
+                                    <div class="txn-meta-cell">
+                                        <div class="txn-meta-k">Payment Mode</div>
+                                        <div class="txn-meta-v"><span class="txn-mode-pill"><?= htmlspecialchars($vtMode) ?></span></div>
+                                    </div>
+                                    <div class="txn-meta-cell">
+                                        <div class="txn-meta-k">Date &amp; Time</div>
+                                        <div class="txn-meta-v"><?= htmlspecialchars($vtPaidFmt !== '—' ? $vtPaidFmt : $vtCreatedFmt) ?></div>
+                                        <?php if ($vtPaidFmt !== '—' && $vtPaidFmt !== $vtCreatedFmt): ?>
+                                            <div class="txn-meta-sub">Created: <?= htmlspecialchars($vtCreatedFmt) ?></div>
+                                        <?php endif; ?>
+                                    </div>
+                                    <?php foreach ($vtRefs as $ref): ?>
+                                    <div class="txn-meta-cell wide">
+                                        <div class="txn-meta-k"><?= htmlspecialchars($ref['label']) ?></div>
+                                        <div class="txn-ref-row">
+                                            <span class="txn-ref-code"><?= htmlspecialchars($ref['value']) ?></span>
+                                            <button type="button" class="txn-copy-btn" data-copy="<?= htmlspecialchars($ref['value'], ENT_QUOTES) ?>" onclick="copyTxnText(this.getAttribute('data-copy'), this)">
+                                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                                                Copy
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <?php endforeach; ?>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Students Included Card -->
+                    <div class="txn-page-card">
+                        <div class="txn-page-card-head" style="padding:1rem 1.5rem">
+                            <div class="txn-stu-title">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                                Students Included
+                                <span class="txn-stu-count"><?= count($viewTxnStudents) ?></span>
+                            </div>
+                            <?php if (count($viewTxnStudents) > 5): ?>
+                                <input type="search" class="txn-stu-search" style="width:260px" placeholder="Search student, course, or ID…" oninput="filterTxnStudents(this.value)">
+                            <?php endif; ?>
+                        </div>
+                        <div class="txn-page-card-body" style="padding:0">
+                            <?php if (empty($viewTxnStudents)): ?>
+                                <div style="padding:2rem;text-align:center;color:#64748b;font-size:.88rem">No students linked to this payment.</div>
+                            <?php else: ?>
+                                <table class="txn-stu-table">
+                                    <thead>
+                                        <tr>
+                                            <th style="width:46px">#</th>
+                                            <th>Student &amp; Course</th>
+                                            <th class="hide-sm">Reg / Roll ID</th>
+                                            <th>HO Share</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="txnStuTbody">
+                                        <?php foreach ($viewTxnStudents as $i => $s):
+                                            $roll = trim($s['roll_no']);
+                                            $reg = trim($s['registration_id']);
+                                            $searchHay = strtolower(trim(implode(' ', array_filter([$s['student_name'], $roll, $reg, $s['course']]))));
+                                        ?>
+                                        <tr data-stu-search="<?= htmlspecialchars($searchHay, ENT_QUOTES) ?>">
+                                            <td class="txn-stu-num"><?= $i + 1 ?></td>
+                                            <td>
+                                                <div class="txn-stu-name"><?= htmlspecialchars($s['student_name'] ?: '—') ?></div>
+                                                <div class="txn-stu-course"><?= htmlspecialchars($s['course'] ?: '—') ?></div>
+                                            </td>
+                                            <td class="txn-stu-id hide-sm">
+                                                <?php if ($roll !== '' && $reg !== '' && strcasecmp($roll, $reg) !== 0): ?>
+                                                    <?= htmlspecialchars($roll) ?><div class="txn-stu-course" style="font-family:var(--font-mono)"><?= htmlspecialchars($reg) ?></div>
+                                                <?php elseif ($reg !== '' || $roll !== ''): ?>
+                                                    <?= htmlspecialchars($reg !== '' ? $reg : $roll) ?>
+                                                <?php else: ?>
+                                                    —
+                                                <?php endif; ?>
+                                            </td>
+                                            <td class="txn-stu-amt">₹<?= number_format((float)$s['share_amount'], 2) ?></td>
+                                        </tr>
+                                        <?php endforeach; ?>
+                                    </tbody>
+                                    <tfoot>
+                                        <tr>
+                                            <td colspan="3" class="hide-sm" style="color:#64748b;font-weight:600">
+                                                Total across <?= count($viewTxnStudents) ?> student<?= count($viewTxnStudents) === 1 ? '' : 's' ?>
+                                                <?php if (abs($viewTxnStuTotal - (float)$viewTxn['total_share_amount']) >= 0.01): ?>
+                                                    <span style="font-weight:500;color:#b45309;margin-left:.5rem">(Captured share: ₹<?= number_format((float)$viewTxn['total_share_amount'], 2) ?>)</span>
+                                                <?php endif; ?>
+                                            </td>
+                                            <td class="txn-stu-amt">₹<?= number_format($viewTxnStuTotal, 2) ?></td>
+                                        </tr>
+                                    </tfoot>
+                                </table>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                <?php endif; ?>
+            <?php else: ?>
 
             <!-- Page Header -->
             <div class="page-header-block">
@@ -2325,13 +2773,33 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                             <input type="date" name="date_to" class="form-control" value="<?= htmlspecialchars($dateTo, ENT_QUOTES, 'UTF-8') ?>">
                         </div>
                         <div class="filter-group">
+                            <label class="filter-label">Min Students</label>
+                            <input type="number" name="stu_min" min="0" step="1" class="form-control" placeholder="e.g. 2" value="<?= $stuMin !== null ? (int)$stuMin : '' ?>">
+                        </div>
+                        <div class="filter-group">
+                            <label class="filter-label">Max Students</label>
+                            <input type="number" name="stu_max" min="0" step="1" class="form-control" placeholder="e.g. 20" value="<?= $stuMax !== null ? (int)$stuMax : '' ?>">
+                        </div>
+                        <div class="filter-group">
+                            <label class="filter-label">Min Total (₹)</label>
+                            <input type="number" name="amt_min" min="0" step="1" class="form-control" placeholder="e.g. 500" value="<?= $amtMin !== null ? htmlspecialchars((string)$amtMin, ENT_QUOTES, 'UTF-8') : '' ?>">
+                        </div>
+                        <div class="filter-group">
+                            <label class="filter-label">Max Total (₹)</label>
+                            <input type="number" name="amt_max" min="0" step="1" class="form-control" placeholder="e.g. 5000" value="<?= $amtMax !== null ? htmlspecialchars((string)$amtMax, ENT_QUOTES, 'UTF-8') : '' ?>">
+                        </div>
+                        <div class="filter-group">
                             <label class="filter-label">Sort By</label>
                             <select name="sort" class="form-control">
                                 <option value="id_desc" <?= $sortFilter === 'id_desc' ? 'selected' : '' ?>>Newest First</option>
                                 <option value="id_asc" <?= $sortFilter === 'id_asc' ? 'selected' : '' ?>>Oldest First</option>
-                                <option value="amt_desc" <?= $sortFilter === 'amt_desc' ? 'selected' : '' ?>>Highest Amount</option>
-                                <option value="amt_asc" <?= $sortFilter === 'amt_asc' ? 'selected' : '' ?>>Lowest Amount</option>
                                 <option value="paid_desc" <?= $sortFilter === 'paid_desc' ? 'selected' : '' ?>>Recently Paid</option>
+                                <option value="atc_asc" <?= $sortFilter === 'atc_asc' ? 'selected' : '' ?>>ATC Center (A–Z)</option>
+                                <option value="atc_desc" <?= $sortFilter === 'atc_desc' ? 'selected' : '' ?>>ATC Center (Z–A)</option>
+                                <option value="stu_desc" <?= $sortFilter === 'stu_desc' ? 'selected' : '' ?>>Students (High–Low)</option>
+                                <option value="stu_asc" <?= $sortFilter === 'stu_asc' ? 'selected' : '' ?>>Students (Low–High)</option>
+                                <option value="amt_desc" <?= $sortFilter === 'amt_desc' ? 'selected' : '' ?>>Total (High–Low)</option>
+                                <option value="amt_asc" <?= $sortFilter === 'amt_asc' ? 'selected' : '' ?>>Total (Low–High)</option>
                             </select>
                         </div>
                     </div>
@@ -2346,16 +2814,16 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
             </form>
 
             <div class="table-wrap">
-                <table class="data-table">
+                <table class="data-table" id="txDataTable">
                     <thead>
                         <tr>
                             <th>Payment ID</th>
                             <th>Date &amp; Time</th>
-                            <th>ATC Center</th>
-                            <th>Students</th>
+                            <th><?= $renderSortHeader('ATC Center', 'atc', 'asc') ?></th>
+                            <th><?= $renderSortHeader('Students', 'stu', 'desc') ?></th>
                             <th>Share Amount</th>
                             <th>Txn Fee</th>
-                            <th>Total</th>
+                            <th><?= $renderSortHeader('Total', 'amt', 'desc') ?></th>
                             <th>Status</th>
                             <th></th>
                         </tr>
@@ -2372,16 +2840,19 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                                 </td>
                             </tr>
                         <?php else: ?>
-                            <?php foreach ($transactions as $txn):
+                            <?php foreach ($transactions as $txRowIdx => $txn):
                                 $studentIds = json_decode((string)($txn['student_ids'] ?? '[]'), true);
                                 if (!is_array($studentIds)) {
                                     $studentIds = [];
                                 }
                                 $statusClass = strtolower((string)$txn['status']);
                             ?>
-                                <tr>
-                                    <td><span class="cell-mono">#<?= $txn['id'] ?></span></td>
-                                    <td>
+                                <tr data-orig-idx="<?= (int)$txRowIdx ?>"
+                                    data-atc="<?= htmlspecialchars(mb_strtolower((string)($txn['atc_name'] ?? '')), ENT_QUOTES, 'UTF-8') ?>"
+                                    data-stu="<?= count($studentIds) ?>"
+                                    data-amt="<?= (float)($txn['total_amount'] ?? 0) ?>">
+                                    <td><a href="share_payments.php?view=<?= (int)$txn['id'] ?>" class="cell-mono" style="text-decoration:none">#<?= (int)$txn['id'] ?></a></td>
+                                    <td style="white-space:nowrap">
                                         <?php
                                         // Prefer paid_at when it has a real clock time (not midnight from date-only forms)
                                         $txnWhen = $txn['created_at'] ?? '';
@@ -2406,21 +2877,22 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                                             <?= $txn['status'] ?>
                                         </span>
                                         <?php if (!empty($txn['failure_reason']) && in_array($txn['status'], ['Cancelled','Failed'], true)): ?>
-                                            <div class="cell-secondary" style="max-width:160px;margin-top:.2rem" title="<?= htmlspecialchars($txn['failure_reason']) ?>">
-                                                <?= htmlspecialchars(mb_strimwidth($txn['failure_reason'], 0, 42, '…')) ?>
+                                            <div class="cell-secondary" style="max-width:170px;margin-top:.2rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="<?= htmlspecialchars($txn['failure_reason']) ?>">
+                                                <?= htmlspecialchars($txn['failure_reason']) ?>
                                             </div>
                                         <?php endif; ?>
                                     </td>
-                                    <td style="white-space:nowrap">
+                                    <td style="white-space:nowrap;text-align:right">
+                                        <div class="sp-actions-row">
                                         <?php $isRzpCapturedRow = str_starts_with((string)($txn['razorpay_payment_id'] ?? ''), 'pay_'); ?>
-                                        <button class="btn-action" onclick="viewTransactionDetails(<?= (int)$txn['id'] ?>)" title="View Details">
+                                        <a class="btn-action" href="share_payments.php?view=<?= (int)$txn['id'] ?>" title="View Details" style="text-decoration:none">
                                             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                                        </button>
+                                        </a>
                                         <button type="button" class="btn-action" onclick="openEditSharePayment(<?= (int)$txn['id'] ?>)" title="<?= $isRzpCapturedRow ? 'Edit Remarks' : 'Edit Payment' ?>">
                                             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                                         </button>
                                         <?php if (!$isRzpCapturedRow): ?>
-                                        <button type="button" class="btn-action" style="color:#be123c" onclick="deleteSharePayment(<?= (int)$txn['id'] ?>)" title="Delete / Void Payment">
+                                        <button type="button" class="btn-action danger" onclick="deleteSharePayment(<?= (int)$txn['id'] ?>)" title="Delete / Void Payment">
                                             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
                                         </button>
                                         <?php endif; ?>
@@ -2429,6 +2901,7 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                                             ↻
                                         </button>
                                         <?php endif; ?>
+                                        </div>
                                     </td>
                                 </tr>
                             <?php endforeach; ?>
@@ -2448,7 +2921,7 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
             </div>
 
             <div class="table-wrap">
-                <table class="data-table">
+                <table class="data-table" id="atcSummaryTable">
                     <thead>
                         <tr>
                             <th>ATC Center</th>
@@ -2548,6 +3021,7 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
                     <?php endforeach; ?>
                 </div>
             </div>
+            <?php endif; ?>
             <?php endif; ?>
 
         </div><!-- /page-content -->
@@ -2665,7 +3139,7 @@ $monthlyTrend = $stmt->fetchAll(PDO::FETCH_ASSOC);
 <script src="../assets/js/csrf.js"></script>
 <script src="../assets/js/dashboard.js"></script>
 <script>
-const transactions = <?= json_encode($transactions) ?>;
+const transactions = <?= json_encode($viewTxnId > 0 ? ($viewTxn ? [$viewTxn] : []) : $transactions) ?>;
 function escHtml(v) {
     return String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 }
@@ -3074,7 +3548,13 @@ async function deleteSharePayment(paymentId) {
         fd.append('payment_id', String(paymentId));
         const res = await (await fetch('share_payments.php', { method: 'POST', body: fd })).json();
         alert(res.message || (res.success ? 'Deleted' : 'Failed'));
-        if (res.success) location.reload();
+        if (res.success) {
+            if (new URLSearchParams(window.location.search).has('view')) {
+                window.location.href = 'share_payments.php';
+            } else {
+                location.reload();
+            }
+        }
     } catch (e) {
         alert('Network error: ' + e.message);
     }
@@ -3169,13 +3649,72 @@ function filterAtcDropdown() {
 }
 filterAtcDropdown();
 
-// Auto-open transaction modal when linked via ?view=<id> (e.g. from Admin Dashboard Recent Share Payments)
-(function autoOpenViewParam() {
-    try {
-        const viewId = parseInt(new URLSearchParams(window.location.search).get('view') || '0', 10);
-        if (viewId > 0) viewTransactionDetails(viewId);
-    } catch (_) {}
-})();
+// Instant client-side 3-state column sorting (Click 1: default dir, Click 2: reverse, Click 3: reset)
+let _txSortState = { col: null, dir: null };
+function sortTxTable(btn) {
+    const tbl = document.getElementById('txDataTable');
+    const tbody = tbl ? tbl.querySelector('tbody') : null;
+    if (!tbody) return;
+    const rows = Array.from(tbody.querySelectorAll('tr[data-orig-idx]'));
+    if (rows.length < 2) return;
+
+    const col = btn.getAttribute('data-sort-col');
+    const defDir = btn.getAttribute('data-default-dir') || 'asc';
+    const altDir = defDir === 'asc' ? 'desc' : 'asc';
+
+    if (_txSortState.col !== col) {
+        _txSortState = { col, dir: defDir };
+    } else if (_txSortState.dir === defDir) {
+        _txSortState = { col, dir: altDir };
+    } else {
+        _txSortState = { col: null, dir: null };
+    }
+
+    // Update header arrow states
+    tbl.querySelectorAll('.th-sort-link').forEach(el => {
+        const isActive = _txSortState.col && el.getAttribute('data-sort-col') === _txSortState.col;
+        el.classList.toggle('active', Boolean(isActive));
+        const arrow = el.querySelector('.th-sort-arrow');
+        if (arrow) {
+            arrow.textContent = isActive ? (_txSortState.dir === 'asc' ? '↑' : '↓') : '↕';
+        }
+    });
+
+    rows.sort((a, b) => {
+        const ia = parseInt(a.getAttribute('data-orig-idx') || '0', 10);
+        const ib = parseInt(b.getAttribute('data-orig-idx') || '0', 10);
+        if (!_txSortState.col) return ia - ib;
+
+        const dirMul = _txSortState.dir === 'asc' ? 1 : -1;
+        if (_txSortState.col === 'atc') {
+            const va = a.getAttribute('data-atc') || '';
+            const vb = b.getAttribute('data-atc') || '';
+            const cmp = va.localeCompare(vb);
+            return cmp !== 0 ? cmp * dirMul : ia - ib;
+        }
+        const va = parseFloat(a.getAttribute('data-' + _txSortState.col) || '0');
+        const vb = parseFloat(b.getAttribute('data-' + _txSortState.col) || '0');
+        return va !== vb ? (va - vb) * dirMul : ia - ib;
+    });
+
+    rows.forEach(r => tbody.appendChild(r));
+}
+</script>
+<script src="../assets/js/table-sort.js"></script>
+<script>
+GyanamTableSort({
+    table: '#atcSummaryTable',
+    cols: [
+        { index: 0, type: 'text',    dir: 'asc' },
+        { index: 1, type: 'text',    dir: 'asc' },
+        { index: 2, type: 'number',  dir: 'desc' },
+        { index: 3, type: 'percent', dir: 'desc' },
+        { index: 4, type: 'number',  dir: 'desc' },
+        { index: 5, type: 'number',  dir: 'desc' },
+        { index: 6, type: 'number',  dir: 'desc' },
+        { index: 7, type: 'number',  dir: 'desc' }
+    ]
+});
 </script>
 
 </body>
