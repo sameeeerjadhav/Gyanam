@@ -228,6 +228,63 @@ class ExamCourseAssignmentService
     }
 
     /**
+     * Automatically ensure matching course DEMO/practice exam(s) are visible & unlimited
+     * whenever a MAIN exam is assigned/scheduled for a student.
+     */
+    public function attachMatchingDemoExams(Student $student, ExamConfig $mainExam, ?int $assignedByUserId = null): int
+    {
+        if (self::isDemoExam($mainExam)) {
+            return 0;
+        }
+        $subject = trim((string) ($mainExam->subject ?? ''));
+        if ($subject === '') {
+            return 0;
+        }
+
+        $attached = 0;
+        ExamConfig::query()
+            ->where('active', true)
+            ->where('is_global_practice', false)
+            ->whereNotNull('subject')
+            ->where('subject', '!=', '')
+            ->orderBy('id')
+            ->chunkById(100, function ($exams) use ($student, $subject, $assignedByUserId, &$attached) {
+                foreach ($exams as $exam) {
+                    if (!self::isDemoExam($exam) || !self::coursesMatch($subject, $exam->subject)) {
+                        continue;
+                    }
+                    $existing = $student->exams()
+                        ->where('exam_configs.id', $exam->id)
+                        ->withPivot(['max_attempts', 'assigned_by_user_id'])
+                        ->first();
+                    if ($existing) {
+                        $updates = [];
+                        if ((int) ($existing->pivot->max_attempts ?? 0) < self::DEMO_MAX_ATTEMPTS) {
+                            $updates['max_attempts'] = self::DEMO_MAX_ATTEMPTS;
+                        }
+                        if ($assignedByUserId && empty($existing->pivot->assigned_by_user_id)) {
+                            $updates['assigned_by_user_id'] = $assignedByUserId;
+                            $updates['assigned_at'] = now();
+                        }
+                        if ($updates !== []) {
+                            $student->exams()->updateExistingPivot($exam->id, $updates);
+                            $attached++;
+                        }
+                        continue;
+                    }
+                    $student->exams()->attach($exam->id, [
+                        'max_attempts'        => self::DEMO_MAX_ATTEMPTS,
+                        'assigned_by_user_id' => $assignedByUserId,
+                        'assigned_at'         => now(),
+                    ]);
+                    $attached++;
+                }
+            });
+
+        return $attached;
+    }
+
+    /**
      * @return bool true when a new pivot row was created (or demo max bumped)
      */
     private function attachExamToStudent(Student $student, ExamConfig $exam, bool $isDemo, int $maxAttempts): bool

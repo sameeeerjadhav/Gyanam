@@ -106,6 +106,11 @@ class ExamAssignmentController extends Controller
             $student->exams()->attach($data['exam_id'], $pivotAttrs);
         }
 
+        // Automatically attach matching DEMO/practice exam (unlimited) when scheduling a MAIN exam
+        if (!$isDemo) {
+            app(\App\Services\ExamCourseAssignmentService::class)->attachMatchingDemoExams($student, $exam, $user->id);
+        }
+
         return response()->json(['message' => 'Exam assigned successfully.']);
     }
 
@@ -159,6 +164,9 @@ class ExamAssignmentController extends Controller
                 $student->exams()->updateExistingPivot($data['exam_id'], $pivotAttrs);
             } else {
                 $student->exams()->attach($data['exam_id'], $pivotAttrs);
+            }
+            if (!$isDemo) {
+                app(\App\Services\ExamCourseAssignmentService::class)->attachMatchingDemoExams($student, $exam, $user->id);
             }
             $assignedCount++;
         }

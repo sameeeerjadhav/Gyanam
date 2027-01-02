@@ -35,7 +35,18 @@ try {
 } catch (Exception $e) {
 }
 
-// ── Fetch available exams from Exam Portal ───────────────────────────────────
+function examScheduleIsDemoPortalExam(array $pe): bool
+{
+    $title = (string)($pe['title'] ?? $pe['exam_id'] ?? '');
+    $type = (string)($pe['exam_type'] ?? '');
+    return !empty($pe['is_demo'])
+        || !empty($pe['is_global_practice'])
+        || stripos($type, 'demo') !== false
+        || stripos($type, 'practice') !== false
+        || preg_match('/\bDEMO\b/i', $title) === 1;
+}
+
+// ── Fetch available MAIN exams from Exam Portal (DEMO opens automatically) ──
 $portalExams = [];
 $portalExamsConfigured = function_exists('fetchAvailableExams') && defined('EXAM_API_TOKEN') && EXAM_API_TOKEN !== 'PASTE_YOUR_TOKEN_HERE';
 $portalExamsError = '';
@@ -43,7 +54,14 @@ try {
     if ($portalExamsConfigured) {
         $res = fetchAvailableExams();
         if (!empty($res['success']) && !empty($res['data'])) {
-            $portalExams = $res['data'];
+            $portalExams = array_values(array_filter(
+                (array)$res['data'],
+                static fn($pe) => is_array($pe) && !examScheduleIsDemoPortalExam($pe)
+            ));
+            if (empty($portalExams)) {
+                $portalExamsError = 'No MAIN exams returned by Exam Portal.';
+                error_log('[ExamSchedule] fetchAvailableExams returned only demo/empty exams.');
+            }
         } else {
             $portalExamsError = trim((string)($res['error'] ?? 'No exams returned by Exam Portal.'));
             error_log('[ExamSchedule] fetchAvailableExams empty/failed: ' . $portalExamsError);
@@ -1910,6 +1928,7 @@ try {
                             <?php endforeach; ?>
                         </select>
                         <div id="schedExamModeHint" style="margin-top:.45rem;font-size:.78rem;color:#64748b;display:none"></div>
+                        <div style="margin-top:.35rem;font-size:.74rem;color:#64748b">Only MAIN exams are listed — the matching DEMO exam opens automatically on the student portal with unlimited attempts.</div>
                     </div>
                 </div>
                 <?php elseif ($portalExamsConfigured): ?>
@@ -2025,6 +2044,7 @@ try {
                             <?php endforeach; ?>
                         </select>
                         <div id="bulkExamModeHint" style="margin-top:.45rem;font-size:.78rem;color:#64748b;display:none"></div>
+                        <div style="margin-top:.35rem;font-size:.74rem;color:#64748b">Only MAIN exams are listed — the matching DEMO exam opens automatically on the student portal with unlimited attempts.</div>
                     </div>
                 </div>
                 <?php elseif ($portalExamsConfigured): ?>
@@ -2387,8 +2407,9 @@ try {
             }
 
             let targetExamId = parseInt(savedExamId || '0', 10) || 0;
-            if (!targetExamId && hasMatches) {
-                targetExamId = pickDefaultExamId(st.realOptions, uniqueCourses);
+            const hasSavedOption = targetExamId > 0 && st.realOptions.some(o => o.id === targetExamId);
+            if (!hasSavedOption) {
+                targetExamId = hasMatches ? pickDefaultExamId(st.realOptions, uniqueCourses) : 0;
             }
             renderExamPickerOptions(prefix, targetExamId);
         }
