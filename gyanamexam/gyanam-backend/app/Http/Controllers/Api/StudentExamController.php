@@ -51,9 +51,10 @@ class StudentExamController extends Controller
                 'exam_configs.proctoring_settings', 'exam_configs.is_global_practice',
                 'exam_configs.question_bank_id',
             ])
-            // Only the demo and main paper for this student's registered course
+            // Show exams matching any registered course OR explicitly unlocked by ATC (multi-course safe)
             ->filter(function ($exam) use ($student) {
-                return ExamCourseAssignmentService::coursesMatch($student->course, $exam->subject);
+                return !empty($exam->pivot->assigned_by_user_id)
+                    || ExamCourseAssignmentService::coursesMatch($student->course, $exam->subject);
             })
             ->values();
 
@@ -178,7 +179,9 @@ class StudentExamController extends Controller
             ->withPivot(['max_attempts', 'assigned_by_user_id'])
             ->first()?->pivot;
 
-        if (!ExamCourseAssignmentService::coursesMatch($student->course ?? '', $exam->subject)) {
+        $courseAllowed = ExamCourseAssignmentService::coursesMatch($student->course ?? '', $exam->subject)
+            || ($pivot && !empty($pivot->assigned_by_user_id));
+        if (!$courseAllowed) {
             abort(403, 'This exam is not available for your registered course.');
         }
 
@@ -654,7 +657,11 @@ class StudentExamController extends Controller
 
         $student = $request->user();
         $exam    = ExamConfig::findOrFail($examId);
-        if (!ExamCourseAssignmentService::coursesMatch($student->course ?? '', $exam->subject)) {
+        $submitPivot = $student->exams()
+            ->where('exam_config_id', $examId)
+            ->withPivot(['assigned_by_user_id'])
+            ->first()?->pivot;
+        if (!ExamCourseAssignmentService::coursesMatch($student->course ?? '', $exam->subject) && empty($submitPivot?->assigned_by_user_id)) {
             abort(403, 'This exam is not available for your registered course.');
         }
         $clientSubmissionId = $request->input('client_submission_id');

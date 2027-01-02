@@ -162,6 +162,15 @@ class CentreExamAccess
         }
         $all = self::read();
         $row = $all[$centre] ?? null;
+        if (!is_array($row)) {
+            $needle = strtolower($centre);
+            foreach ($all as $k => $v) {
+                if (strtolower(trim((string) $k)) === $needle && is_array($v)) {
+                    $row = $v;
+                    break;
+                }
+            }
+        }
 
         return is_array($row) ? $row : null;
     }

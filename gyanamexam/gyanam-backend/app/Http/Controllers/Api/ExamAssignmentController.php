@@ -77,7 +77,7 @@ class ExamAssignmentController extends Controller
         $student = Student::findOrFail($data['student_id']);
 
         // Scope check — ATC/DLC can only assign to their own centre's students
-        if ($user->centre_id && $student->centre_name !== $user->centre_id) {
+        if ($user->centre_id && strcasecmp(trim((string) $student->centre_name), trim((string) $user->centre_id)) !== 0) {
             abort(403, 'You can only assign exams to students in your centre.');
         }
 
@@ -93,14 +93,18 @@ class ExamAssignmentController extends Controller
             ? \App\Services\ExamCourseAssignmentService::DEMO_MAX_ATTEMPTS
             : (int) ($data['max_attempts'] ?? 1);
 
-        // Upsert the pivot row — assigned_by unlocks main exams for the student
-        $student->exams()->syncWithoutDetaching([
-            $data['exam_id'] => [
-                'max_attempts'        => $maxAttempts,
-                'assigned_by_user_id' => $user->id,
-                'assigned_at'         => now(),
-            ],
-        ]);
+        // Always update existing pivot row too — syncWithoutDetaching() skips updating
+        // assigned_by_user_id when the exam was pre-attached as NULL on student login!
+        $pivotAttrs = [
+            'max_attempts'        => $maxAttempts,
+            'assigned_by_user_id' => $user->id,
+            'assigned_at'         => now(),
+        ];
+        if ($student->exams()->where('exam_configs.id', $data['exam_id'])->exists()) {
+            $student->exams()->updateExistingPivot($data['exam_id'], $pivotAttrs);
+        } else {
+            $student->exams()->attach($data['exam_id'], $pivotAttrs);
+        }
 
         return response()->json(['message' => 'Exam assigned successfully.']);
     }
@@ -127,32 +131,47 @@ class ExamAssignmentController extends Controller
             ? \App\Services\ExamCourseAssignmentService::DEMO_MAX_ATTEMPTS
             : (int) ($data['max_attempts'] ?? 1);
         $assignedCount = 0;
+        $skipped = [];
 
         foreach ($data['student_ids'] as $studentId) {
             $student = Student::find($studentId);
-            if (!$student) continue;
+            if (!$student) {
+                $skipped[] = ['student_id' => (int) $studentId, 'identifier' => null, 'reason' => 'not_found'];
+                continue;
+            }
 
-            // Scope check per student
-            if ($user->centre_id && $student->centre_name !== $user->centre_id) {
+            // Scope check per student (trimmed & case-insensitive)
+            if ($user->centre_id && strcasecmp(trim((string) $student->centre_name), trim((string) $user->centre_id)) !== 0) {
+                $skipped[] = ['student_id' => (int) $student->id, 'identifier' => (string) $student->identifier, 'reason' => 'centre_mismatch'];
                 continue;
             }
             if (!\App\Services\ExamCourseAssignmentService::coursesMatch($student->course, $exam->subject)) {
+                $skipped[] = ['student_id' => (int) $student->id, 'identifier' => (string) $student->identifier, 'reason' => 'course_mismatch'];
                 continue;
             }
 
-            $student->exams()->syncWithoutDetaching([
-                $data['exam_id'] => [
-                    'max_attempts'        => $maxAttempts,
-                    'assigned_by_user_id' => $user->id,
-                    'assigned_at'         => now(),
-                ],
-            ]);
+            $pivotAttrs = [
+                'max_attempts'        => $maxAttempts,
+                'assigned_by_user_id' => $user->id,
+                'assigned_at'         => now(),
+            ];
+            if ($student->exams()->where('exam_configs.id', $data['exam_id'])->exists()) {
+                $student->exams()->updateExistingPivot($data['exam_id'], $pivotAttrs);
+            } else {
+                $student->exams()->attach($data['exam_id'], $pivotAttrs);
+            }
             $assignedCount++;
         }
 
+        $msg = "Successfully assigned exam to {$assignedCount} student(s).";
+        if (!empty($skipped)) {
+            $msg .= ' ' . count($skipped) . ' skipped.';
+        }
+
         return response()->json([
-            'message' => "Successfully assigned exam to {$assignedCount} students.",
-            'count'   => $assignedCount
+            'message' => $msg,
+            'count'   => $assignedCount,
+            'skipped' => $skipped,
         ]);
     }
 

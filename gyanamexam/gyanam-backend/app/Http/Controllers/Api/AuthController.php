@@ -127,7 +127,8 @@ class AuthController extends Controller
                 'exam_configs.proctored',
             ])
             ->filter(function ($e) use ($student) {
-                return \App\Services\ExamCourseAssignmentService::coursesMatch($student->course, $e->subject);
+                return !empty($e->pivot->assigned_by_user_id)
+                    || \App\Services\ExamCourseAssignmentService::coursesMatch($student->course, $e->subject);
             })
             ->values();
 

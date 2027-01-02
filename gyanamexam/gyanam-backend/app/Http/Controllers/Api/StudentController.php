@@ -48,7 +48,7 @@ class StudentController extends Controller
             $student->photo_url = $data['photo_url'];
         }
         if (!empty($data['course'])) {
-            $student->course = $data['course'];
+            $student->course = ExamCourseAssignmentService::mergeCourses($student->course, $data['course']);
         }
 
         if (!$student->exists) {

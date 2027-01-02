@@ -548,9 +548,9 @@ function fetchAvailableExams(): array
  *
  * @return array API result â€” list of students with assignments
  */
-function fetchExamStudents(): array
+function fetchExamStudents(bool $fresh = false): array
 {
-    return examApi_request('GET', '/assignments/students');
+    return examApi_request('GET', '/assignments/students', [], !$fresh, $fresh ? 15 : 8);
 }
 
 /**

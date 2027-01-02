@@ -309,7 +309,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     $pdo->prepare("INSERT INTO exam_schedules(admission_id,atc_id,exam_date,exam_time,exam_slot,exam_hall,exam_name,exam_portal_id,allowed_attempts) VALUES(?,?,?,?,?,?,?,?,?)")
                         ->execute([$admId, $atcId, $date, $time, $slot, $hall, $examName, $examPortalId, $allowedAttempts]);
                 }
-                // Sync to Exam Portal: upsert profile + assign exam
+                // Sync to Exam Portal: upsert profile + assign exam (bypass 90s cache & report errors)
+                $syncWarn = '';
                 if ($examPortalId && !empty($admRow['registration_id'])) {
                     try {
                         if (function_exists('fetchExamStudents') && defined('EXAM_API_TOKEN') && EXAM_API_TOKEN !== 'PASTE_YOUR_TOKEN_HERE') {
@@ -320,7 +321,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                             $portalSlot = (stripos($slot, 'afternoon') !== false || stripos($slot, 'slot2') !== false) ? 'SLOT2'
                                 : ((stripos($slot, 'evening') !== false || stripos($slot, 'slot3') !== false) ? 'SLOT3' : 'SLOT1');
                             if (function_exists('syncStudentToExamPortal')) {
-                                syncStudentToExamPortal(
+                                $sRes = syncStudentToExamPortal(
                                     $admRow['registration_id'],
                                     $syncName,
                                     $syncAtcCode,
@@ -329,20 +330,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                     function_exists('examPortalAbsolutePhotoUrl') ? examPortalAbsolutePhotoUrl($admRow['photo'] ?? null) : null,
                                     $admRow['course'] ?? null
                                 );
+                                if (empty($sRes['success'])) {
+                                    error_log('[ExamSchedule] sync failed for ' . $admRow['registration_id'] . ': ' . ($sRes['error'] ?? 'unknown'));
+                                }
                             }
-                            $esRes = fetchExamStudents();
-                            if ($esRes['success'] && !empty($esRes['data'])) {
+                            $esRes = fetchExamStudents(true);
+                            $matchedPortalId = 0;
+                            if (!empty($esRes['success']) && !empty($esRes['data'])) {
+                                $regNeedle = strtolower(trim((string)$admRow['registration_id']));
                                 foreach ($esRes['data'] as $es) {
-                                    if (($es['identifier'] ?? '') === $admRow['registration_id'] && !empty($es['id'])) {
-                                        assignExamToStudent(intval($es['id']), $examPortalId, $allowedAttempts);
+                                    if (strtolower(trim((string)($es['identifier'] ?? ''))) === $regNeedle && !empty($es['id'])) {
+                                        $matchedPortalId = intval($es['id']);
                                         break;
                                     }
                                 }
                             }
+                            if ($matchedPortalId > 0) {
+                                $aRes = assignExamToStudent($matchedPortalId, $examPortalId, $allowedAttempts);
+                                if (empty($aRes['success'])) {
+                                    $syncWarn = ' Exam portal unlock failed: ' . ($aRes['error'] ?? 'unknown error') . '.';
+                                    error_log('[ExamSchedule] assign failed for ' . $admRow['registration_id'] . ': ' . ($aRes['error'] ?? 'unknown'));
+                                }
+                            } else {
+                                $syncWarn = ' Warning: student was not found on Exam Portal to unlock.';
+                                error_log('[ExamSchedule] student missing on exam portal after sync: ' . $admRow['registration_id']);
+                            }
                         }
-                    } catch (Exception $e) { /* silently fail sync */ }
+                    } catch (Exception $e) {
+                        $syncWarn = ' Exam portal sync warning: ' . $e->getMessage();
+                        error_log('[ExamSchedule] exception: ' . $e->getMessage());
+                    }
                 }
-                echo json_encode(['success' => true, 'message' => 'Schedule saved.']);
+                echo json_encode(['success' => true, 'message' => 'Schedule saved.' . $syncWarn, 'sync_warning' => $syncWarn !== '']);
                 exit;
 
             case 'update_attempts':
@@ -422,36 +441,65 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     }
                     $count++;
                 }
-                // Bulk sync to Exam Portal
+                // Bulk sync to Exam Portal (fresh fetch bypasses 90s cache & reports skipped/failed unlocks)
+                $bulkWarn = '';
                 if ($examPortalId && !empty($syncIds)) {
                     try {
                         if (function_exists('fetchExamStudents') && defined('EXAM_API_TOKEN') && EXAM_API_TOKEN !== 'PASTE_YOUR_TOKEN_HERE') {
-                            $esRes = fetchExamStudents();
-                            if ($esRes['success'] && !empty($esRes['data'])) {
-                                $portalStudentIds = [];
+                            $esRes = fetchExamStudents(true);
+                            $normSync = [];
+                            foreach ($syncIds as $rid => $_) {
+                                $normSync[strtolower(trim((string)$rid))] = (string)$rid;
+                            }
+                            $portalStudentIds = [];
+                            $foundRegs = [];
+                            if (!empty($esRes['success']) && !empty($esRes['data'])) {
                                 foreach ($esRes['data'] as $es) {
-                                    if (isset($syncIds[$es['identifier'] ?? '']) && !empty($es['id'])) {
+                                    $k = strtolower(trim((string)($es['identifier'] ?? '')));
+                                    if ($k !== '' && isset($normSync[$k]) && !empty($es['id'])) {
                                         $portalStudentIds[] = intval($es['id']);
+                                        $foundRegs[$k] = true;
                                     }
                                 }
-                                // Use bulk assign if available
-                                if (!empty($portalStudentIds)) {
-                                    examApi_request('POST', '/assignments/bulk-assign', [
-                                        'student_ids' => $portalStudentIds,
-                                        'exam_id' => $examPortalId,
-                                        'max_attempts' => $allowedAttempts,
-                                    ]);
+                            } else {
+                                $bulkWarn = ' Could not fetch Exam Portal student list (' . ($esRes['error'] ?? 'API error') . ').';
+                                error_log('[ExamSchedule] bulk fetchExamStudents failed: ' . ($esRes['error'] ?? 'unknown'));
+                            }
+                            $missingRegs = array_values(array_diff_key($normSync, $foundRegs));
+                            if ($bulkWarn === '' && !empty($missingRegs)) {
+                                $bulkWarn .= ' ' . count($missingRegs) . ' student(s) missing on Exam Portal: ' . implode(', ', array_slice($missingRegs, 0, 5)) . '.';
+                                error_log('[ExamSchedule] bulk missing on exam portal: ' . implode(', ', $missingRegs));
+                            }
+                            if (!empty($portalStudentIds)) {
+                                $bRes = examApi_request('POST', '/assignments/bulk-assign', [
+                                    'student_ids' => array_values(array_unique($portalStudentIds)),
+                                    'exam_id' => $examPortalId,
+                                    'max_attempts' => $allowedAttempts,
+                                ], false, 15);
+                                if (empty($bRes['success'])) {
+                                    $bulkWarn .= ' Exam Portal unlock failed: ' . ($bRes['error'] ?? 'API error') . '.';
+                                    error_log('[ExamSchedule] bulk-assign failed: ' . ($bRes['error'] ?? 'unknown'));
+                                } elseif (!empty($bRes['data']['skipped'])) {
+                                    $skipIds = array_map(static fn($x) => ($x['identifier'] ?? ('#' . ($x['student_id'] ?? '?'))) . ' (' . ($x['reason'] ?? 'skipped') . ')', (array)$bRes['data']['skipped']);
+                                    $bulkWarn .= ' ' . count($skipIds) . ' not unlocked on Exam Portal: ' . implode(', ', array_slice($skipIds, 0, 5)) . '.';
+                                    error_log('[ExamSchedule] bulk-assign skipped: ' . implode(', ', $skipIds));
                                 }
                             }
                         }
-                    } catch (Exception $e) { /* silently fail sync */ }
+                    } catch (Exception $e) {
+                        $bulkWarn .= ' Exam Portal sync error: ' . $e->getMessage();
+                        error_log('[ExamSchedule] bulk exception: ' . $e->getMessage());
+                    }
                 }
                 $skipped = count($doneIds);
                 $message = "Scheduled $count student(s).";
                 if ($skipped > 0) {
                     $message .= " $skipped already finished and were left unchanged.";
                 }
-                echo json_encode(['success' => true, 'message' => $message]);
+                if ($bulkWarn !== '') {
+                    $message .= $bulkWarn;
+                }
+                echo json_encode(['success' => true, 'message' => $message, 'sync_warning' => $bulkWarn !== '']);
                 exit;
 
             case 'bulk_slot':
@@ -520,7 +568,16 @@ if (function_exists('syncManualCertificateExamSchedules')) {
 
 // ── Fetch all active students with their exam schedule status ─────────────────
 $courseFilter = trim($_GET['course'] ?? 'all');
-$statusFilter = trim($_GET['status'] ?? 'all');
+$allowedStatuses = ['all', 'scheduled', 'unscheduled', 'done', 'passed', 'failed', 'absent'];
+$statusFilter = trim((string)($_GET['status'] ?? 'all'));
+if (!in_array($statusFilter, $allowedStatuses, true)) {
+    $statusFilter = 'all';
+}
+$allowedSlots = ['all', 'Morning', 'Afternoon', 'Evening'];
+$slotFilter = trim((string)($_GET['slot'] ?? 'all'));
+if (!in_array($slotFilter, $allowedSlots, true)) {
+    $slotFilter = 'all';
+}
 
 // ── Build set of student IDs whose share has been paid ──────────────────────
 $paidStudentIds = getHoSharePaidAdmissionIds($pdo, (int)$atcId);
@@ -567,26 +624,50 @@ foreach ($allStudents as &$s) {
 unset($s);
 
 $eligibleStudents = array_values(array_filter($allStudents, fn($s) => $s['share_paid']));
-$sharePaidEligibleCount = count($eligibleStudents);
 [$eligibleStudents, $examDoneIds] = examScheduleApplyResults($pdo, (int)$atcId, $eligibleStudents);
 
-// KPIs — use the same eligible pool as the table (share-paid students only)
-$kpiTotal = $sharePaidEligibleCount;
-$kpiScheduled = count(array_filter($eligibleStudents, fn($s) => !empty($s['exam_date'])));
-$kpiUnscheduled = $kpiTotal - $kpiScheduled;
+// Apply slot filter before KPIs/status counts when chosen
+if ($slotFilter !== 'all') {
+    $eligibleStudents = array_values(array_filter($eligibleStudents, fn($s) => strcasecmp((string)($s['exam_slot'] ?? ''), $slotFilter) === 0));
+}
+
+$isRowDone = static function (array $s) use ($examDoneIds): bool {
+    $sid = intval($s['id'] ?? 0);
+    return !empty($examDoneIds[$sid]) || examScheduleStatusIsDone((string)($s['exam_status'] ?? ''));
+};
+
+// KPIs — mutually clear counts on the filtered eligible pool
+$kpiTotal = count($eligibleStudents);
+$kpiDone = count(array_filter($eligibleStudents, $isRowDone));
+$kpiScheduled = count(array_filter($eligibleStudents, fn($s) => !empty($s['exam_date']) && !$isRowDone($s) && ($s['exam_status'] ?? '') !== 'Absent'));
+$kpiUnscheduled = count(array_filter($eligibleStudents, fn($s) => empty($s['exam_date'])));
 $kpiPassed = count(array_filter($eligibleStudents, fn($s) => ($s['exam_status'] ?? '') === 'Passed'));
 $kpiFailed = count(array_filter($eligibleStudents, fn($s) => ($s['exam_status'] ?? '') === 'Failed'));
+$kpiAbsent = count(array_filter($eligibleStudents, fn($s) => ($s['exam_status'] ?? '') === 'Absent'));
+
+// Build URLs preserving course, status, and slot filters
+$esTabUrl = static function (string $st) use ($courseFilter, $slotFilter): string {
+    return '?' . http_build_query([
+        'course' => $courseFilter,
+        'status' => $st,
+        'slot' => $slotFilter,
+    ]);
+};
 
 // Apply status filter in PHP (since LEFT JOIN makes null = unscheduled)
 $allStudents = $eligibleStudents;
 if ($statusFilter === 'scheduled') {
-    $allStudents = array_values(array_filter($allStudents, fn($s) => !empty($s['exam_date'])));
+    $allStudents = array_values(array_filter($allStudents, fn($s) => !empty($s['exam_date']) && !$isRowDone($s) && ($s['exam_status'] ?? '') !== 'Absent'));
 } elseif ($statusFilter === 'unscheduled') {
     $allStudents = array_values(array_filter($allStudents, fn($s) => empty($s['exam_date'])));
+} elseif ($statusFilter === 'done') {
+    $allStudents = array_values(array_filter($allStudents, $isRowDone));
 } elseif ($statusFilter === 'passed') {
     $allStudents = array_values(array_filter($allStudents, fn($s) => ($s['exam_status'] ?? '') === 'Passed'));
 } elseif ($statusFilter === 'failed') {
     $allStudents = array_values(array_filter($allStudents, fn($s) => ($s['exam_status'] ?? '') === 'Failed'));
+} elseif ($statusFilter === 'absent') {
+    $allStudents = array_values(array_filter($allStudents, fn($s) => ($s['exam_status'] ?? '') === 'Absent'));
 }
 
 // Courses for filter
@@ -772,21 +853,22 @@ try {
         /* Status tabs */
         .es-tabs {
             display: flex;
-            gap: .4rem;
+            gap: .35rem;
             margin-bottom: 1.25rem;
             flex-wrap: wrap;
             padding: 4px;
             background: #f3f4f6;
             border-radius: 12px;
-            width: fit-content
+            width: fit-content;
+            max-width: 100%
         }
 
         .es-tab {
             display: inline-flex;
             align-items: center;
-            gap: .4rem;
-            padding: .5rem 1.1rem;
-            font-size: .8rem;
+            gap: .35rem;
+            padding: .48rem .88rem;
+            font-size: .79rem;
             font-weight: 600;
             color: #6b7280;
             border: none;
@@ -1463,38 +1545,55 @@ try {
 
                 <!-- Status Tabs -->
                 <div class="es-tabs">
-                    <a href="?course=<?= urlencode($courseFilter) ?>&status=all"
+                    <a href="<?= htmlspecialchars($esTabUrl('all')) ?>"
                         class="es-tab <?= $statusFilter === 'all' ? 'active' : '' ?>">All<span
                             class="tab-count"><?= $kpiTotal ?></span></a>
-                    <a href="?course=<?= urlencode($courseFilter) ?>&status=scheduled"
-                        class="es-tab <?= $statusFilter === 'scheduled' ? 'active' : '' ?>">
+                    <a href="<?= htmlspecialchars($esTabUrl('scheduled')) ?>"
+                        class="es-tab <?= $statusFilter === 'scheduled' ? 'active' : '' ?>"
+                        title="Scheduled and awaiting exam">
                         <svg class="es-tab-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
                         Scheduled<span class="tab-count"><?= $kpiScheduled ?></span></a>
-                    <a href="?course=<?= urlencode($courseFilter) ?>&status=unscheduled"
+                    <a href="<?= htmlspecialchars($esTabUrl('unscheduled')) ?>"
                         class="es-tab <?= $statusFilter === 'unscheduled' ? 'active' : '' ?>">
                         <svg class="es-tab-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>
                         Unscheduled<span class="tab-count"><?= $kpiUnscheduled ?></span></a>
-                    <a href="?course=<?= urlencode($courseFilter) ?>&status=passed"
+                    <a href="<?= htmlspecialchars($esTabUrl('done')) ?>"
+                        class="es-tab <?= $statusFilter === 'done' ? 'active' : '' ?>"
+                        title="All students whose exam is completed">
+                        <svg class="es-tab-icon" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                        Exam Done<span class="tab-count"><?= $kpiDone ?></span></a>
+                    <a href="<?= htmlspecialchars($esTabUrl('passed')) ?>"
                         class="es-tab <?= $statusFilter === 'passed' ? 'active' : '' ?>">
                         <svg class="es-tab-icon" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
                         Passed<span class="tab-count"><?= $kpiPassed ?></span></a>
-                    <a href="?course=<?= urlencode($courseFilter) ?>&status=failed"
+                    <a href="<?= htmlspecialchars($esTabUrl('failed')) ?>"
                         class="es-tab <?= $statusFilter === 'failed' ? 'active' : '' ?>">
                         <svg class="es-tab-icon" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                         Failed<span class="tab-count"><?= $kpiFailed ?></span></a>
+                    <a href="<?= htmlspecialchars($esTabUrl('absent')) ?>"
+                        class="es-tab <?= $statusFilter === 'absent' ? 'active' : '' ?>">
+                        <svg class="es-tab-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                        Absent<span class="tab-count"><?= $kpiAbsent ?></span></a>
                 </div>
 
                 <!-- Toolbar -->
                 <div class="es-toolbar">
                     <div class="es-toolbar-left">
                         <select class="es-filter-select" id="esCourseFilter"
-                            onchange="location='?course='+encodeURIComponent(this.value)+'&status=<?= urlencode($statusFilter) ?>'">
+                            onchange="location='?course='+encodeURIComponent(this.value)+'&status=<?= urlencode($statusFilter) ?>&slot=<?= urlencode($slotFilter) ?>'">
                             <option value="all" <?= $courseFilter === 'all' ? 'selected' : '' ?>>All Courses</option>
                             <?php foreach ($courses as $c): ?>
                                 <option value="<?= htmlspecialchars($c) ?>" <?= $courseFilter === $c ? 'selected' : '' ?>>
                                     <?= htmlspecialchars($c) ?>
                                 </option>
                             <?php endforeach; ?>
+                        </select>
+                        <select class="es-filter-select" id="esSlotFilter" style="min-width:130px"
+                            onchange="location='?course=<?= urlencode($courseFilter) ?>&status=<?= urlencode($statusFilter) ?>&slot='+encodeURIComponent(this.value)">
+                            <option value="all" <?= $slotFilter === 'all' ? 'selected' : '' ?>>All Slots</option>
+                            <option value="Morning" <?= $slotFilter === 'Morning' ? 'selected' : '' ?>>Morning</option>
+                            <option value="Afternoon" <?= $slotFilter === 'Afternoon' ? 'selected' : '' ?>>Afternoon</option>
+                            <option value="Evening" <?= $slotFilter === 'Evening' ? 'selected' : '' ?>>Evening</option>
                         </select>
                         <input type="text" class="es-search-input" id="esSearch" placeholder="Search by name, roll no…"
                             autocomplete="off">
