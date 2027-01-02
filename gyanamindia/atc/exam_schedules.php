@@ -37,14 +37,22 @@ try {
 
 // ── Fetch available exams from Exam Portal ───────────────────────────────────
 $portalExams = [];
+$portalExamsConfigured = function_exists('fetchAvailableExams') && defined('EXAM_API_TOKEN') && EXAM_API_TOKEN !== 'PASTE_YOUR_TOKEN_HERE';
+$portalExamsError = '';
 try {
-    if (function_exists('fetchAvailableExams') && defined('EXAM_API_TOKEN') && EXAM_API_TOKEN !== 'PASTE_YOUR_TOKEN_HERE') {
+    if ($portalExamsConfigured) {
         $res = fetchAvailableExams();
-        if ($res['success'] && !empty($res['data'])) {
+        if (!empty($res['success']) && !empty($res['data'])) {
             $portalExams = $res['data'];
+        } else {
+            $portalExamsError = trim((string)($res['error'] ?? 'No exams returned by Exam Portal.'));
+            error_log('[ExamSchedule] fetchAvailableExams empty/failed: ' . $portalExamsError);
         }
     }
-} catch (Exception $e) {}
+} catch (Exception $e) {
+    $portalExamsError = $e->getMessage();
+    error_log('[ExamSchedule] fetchAvailableExams exception: ' . $portalExamsError);
+}
 
 // ── Auto-create & auto-migrate exam_schedules table (once per deploy) ───────
 try {
@@ -287,6 +295,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     echo json_encode(['success' => false, 'message' => 'Missing fields.']);
                     exit;
                 }
+                if ($portalExamsConfigured && (!$examPortalId || $examName === '')) {
+                    $msg = !empty($portalExams)
+                        ? 'Please select an exam before saving.'
+                        : 'Exam list could not be loaded from Exam Portal. Please refresh the page and try again.';
+                    echo json_encode(['success' => false, 'message' => $msg]);
+                    exit;
+                }
                 // Verify student belongs to this ATC
                 $chk = $pdo->prepare("SELECT id, registration_id, first_name, middle_name, last_name, course, photo FROM admissions WHERE id = ? AND atc_id = ?");
                 $chk->execute([$admId, $atcId]);
@@ -393,6 +408,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $allowedAttempts = max(1, min(10, intval($_POST['allowed_attempts'] ?? 1)));
                 if (empty($ids) || !$date) {
                     echo json_encode(['success' => false, 'message' => 'Select students and date.']);
+                    exit;
+                }
+                if ($portalExamsConfigured && (!$examPortalId || $examName === '')) {
+                    $msg = !empty($portalExams)
+                        ? 'Please select an exam before saving.'
+                        : 'Exam list could not be loaded from Exam Portal. Please refresh the page and try again.';
+                    echo json_encode(['success' => false, 'message' => $msg]);
                     exit;
                 }
                 $doneIds = examScheduleDoneIdSet($pdo, (int)$atcId, $ids);
@@ -1890,6 +1912,12 @@ try {
                         <div id="schedExamModeHint" style="margin-top:.45rem;font-size:.78rem;color:#64748b;display:none"></div>
                     </div>
                 </div>
+                <?php elseif ($portalExamsConfigured): ?>
+                <div class="es-form-row full">
+                    <div style="padding:.7rem .9rem;border-radius:10px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:.8rem;font-weight:600">
+                        Could not load exams from Exam Portal<?= $portalExamsError !== '' ? ' (' . htmlspecialchars($portalExamsError) . ')' : '' ?>. Please refresh the page before saving so the student's exam gets unlocked.
+                    </div>
+                </div>
                 <?php endif; ?>
                 <div class="es-form-row">
                     <div>
@@ -1997,6 +2025,12 @@ try {
                             <?php endforeach; ?>
                         </select>
                         <div id="bulkExamModeHint" style="margin-top:.45rem;font-size:.78rem;color:#64748b;display:none"></div>
+                    </div>
+                </div>
+                <?php elseif ($portalExamsConfigured): ?>
+                <div class="es-form-row full">
+                    <div style="padding:.7rem .9rem;border-radius:10px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:.8rem;font-weight:600">
+                        Could not load exams from Exam Portal<?= $portalExamsError !== '' ? ' (' . htmlspecialchars($portalExamsError) . ')' : '' ?>. Please refresh the page before saving so students' exams get unlocked.
                     </div>
                 </div>
                 <?php endif; ?>
@@ -2141,10 +2175,38 @@ try {
         bindTimeSlotSync('bulkBar', 'bulkSlotSelect');
 
         // ── Searchable & Course-Filtered Exam Dropdowns ─────────────────────────────
+        const PORTAL_EXAMS_CONFIGURED = <?= $portalExamsConfigured ? 'true' : 'false' ?>;
         const examPickerState = {};
+        const EXAM_GENERIC_WORDS = new Set([
+            'certificate', 'course', 'diploma', 'in', 'of', 'and', 'the', 'for', 'to', 'by',
+            'programming', 'basic', 'beginner', 'advanced', 'foundation', 'professional',
+            'data', 'entry', 'typing', 'speed', 'key', 'depressed', 'per', 'hour', 'wpm', 'kph',
+            'main', 'demo', 'exam', 'test', 'online', 'with', 'without', 'material', 'level'
+        ]);
 
         function normalizeExamText(str) {
-            return String(str || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+            return String(str || '')
+                .toLowerCase()
+                .replace(/([a-z0-9])\+\+/g, '$1pp')
+                .replace(/\+\+/g, 'pp')
+                .replace(/([a-z0-9])#/g, '$1sharp')
+                .replace(/[^a-z0-9]+/g, ' ')
+                .trim();
+        }
+
+        function compactExamText(str) {
+            return normalizeExamText(str).replace(/\s+/g, '');
+        }
+
+        function extractExamNumbers(str) {
+            return Array.from(new Set(normalizeExamText(str).match(/\b\d+\b/g) || []));
+        }
+
+        function hasConflictingExamNumbers(course, opt) {
+            const cNums = extractExamNumbers(course);
+            const eNums = extractExamNumbers(opt.subject || opt.title);
+            if (cNums.length === 0 || eNums.length === 0) return false;
+            return cNums.some(n => !eNums.includes(n)) || eNums.some(n => !cNums.includes(n));
         }
 
         function extractCourseCodes(course) {
@@ -2154,17 +2216,47 @@ try {
                 .filter(c => c.length >= 2);
         }
 
+        function extractCoreExamTokens(str, excludeCodes) {
+            const stripped = String(str || '').replace(/\([^)]*\)/g, ' ');
+            const excl = new Set((excludeCodes || []).map(x => compactExamText(x)));
+            return Array.from(new Set(
+                normalizeExamText(stripped)
+                    .split(/\s+/)
+                    .filter(t => t && !/^\d+$/.test(t) && !EXAM_GENERIC_WORDS.has(t) && !excl.has(t))
+            ));
+        }
+
         function examMatchesCourse(opt, course) {
             const c = normalizeExamText(course);
-            if (!c) return false;
+            const cCompact = compactExamText(course);
+            if (!c || !cCompact) return false;
             const subj = normalizeExamText(opt.subject);
+            const subjCompact = compactExamText(opt.subject);
             const title = normalizeExamText(opt.title);
-            if (subj && (subj === c || subj.includes(c) || c.includes(subj))) return true;
-            if (title && (title.includes(c) || c.includes(title))) return true;
+            const titleCompact = compactExamText(opt.title);
+
+            if (hasConflictingExamNumbers(course, opt)) return false;
+
             const codes = extractCourseCodes(course);
-            for (const code of codes) {
-                if (subj && subj.includes(code)) return true;
-                if (title && title.includes(code)) return true;
+            const courseCore = extractCoreExamTokens(course, codes);
+            const examCore = extractCoreExamTokens(opt.subject || opt.title, codes);
+            const coreConflict = courseCore.length > 0 && examCore.length > 0 && !courseCore.some(t => examCore.includes(t));
+
+            // Space-insensitive exact/substring match handles typos like EntryTyping ↔ Entry Typing
+            if (!coreConflict && subjCompact && (subjCompact === cCompact || subjCompact.includes(cCompact) || cCompact.includes(subjCompact))) {
+                return true;
+            }
+            if (!coreConflict && titleCompact && (titleCompact.includes(cCompact) || cCompact.includes(titleCompact))) {
+                return true;
+            }
+
+            // Code fallback (e.g. "(CCCP)") only when core subject words do not conflict (prevents Python (CCCP) ↔ C (CCCP))
+            if (!coreConflict) {
+                for (const code of codes) {
+                    const codeRe = new RegExp('(?:^|\\s)' + code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:\\s|$)');
+                    if (subj && codeRe.test(subj)) return true;
+                    if (title && codeRe.test(title)) return true;
+                }
             }
             return false;
         }
@@ -2176,9 +2268,9 @@ try {
         function pickDefaultExamId(options, courses) {
             const matched = options.filter(o => o.id > 0 && examMatchesAnyCourse(o, courses));
             if (matched.length === 0) return 0;
-            // Prefer exact subject match + MAIN (non-DEMO) exam
-            const normCourses = (courses || []).map(normalizeExamText).filter(Boolean);
-            const exactMain = matched.find(o => !o.isDemo && normCourses.includes(normalizeExamText(o.subject)));
+            // Prefer exact subject match (space-insensitive) + MAIN (non-DEMO) exam
+            const compactCourses = (courses || []).map(compactExamText).filter(Boolean);
+            const exactMain = matched.find(o => !o.isDemo && compactCourses.includes(compactExamText(o.subject)));
             if (exactMain) return exactMain.id;
             const anyMain = matched.find(o => !o.isDemo);
             if (anyMain) return anyMain.id;
@@ -2362,14 +2454,22 @@ try {
             const hall = document.getElementById('schedHall')?.value || '';
             if (!date) { esToast('Please select an exam date.', 'error'); return; }
 
-            // Get exam portal data from dropdown
+            // Get exam portal data from dropdown (required when Exam Portal is configured)
             const examSel = document.getElementById('schedExam');
             let examName = '';
             let examPortalId = 0;
             if (examSel) {
                 const opt = examSel.options[examSel.selectedIndex];
-                examName = examSel.value || '';
-                examPortalId = parseInt(opt?.dataset?.id || 0);
+                examName = (examSel.value || '').trim();
+                examPortalId = parseInt(opt?.dataset?.id || '0', 10) || 0;
+                if (!examPortalId || !examName) {
+                    esToast('Please select an exam before saving.', 'error');
+                    examSel.focus();
+                    return;
+                }
+            } else if (PORTAL_EXAMS_CONFIGURED) {
+                esToast('Exam list could not be loaded from Exam Portal. Please refresh the page and try again.', 'error');
+                return;
             }
 
             const btn = document.getElementById('schedSaveBtn');
@@ -2449,14 +2549,22 @@ try {
             const hall = document.getElementById('bulkHall').value;
             if (!date) { esToast('Please select a date.', 'error'); return; }
 
-            // Get exam portal data from dropdown
+            // Get exam portal data from dropdown (required when Exam Portal is configured)
             const examSel = document.getElementById('bulkExam');
             let examName = '';
             let examPortalId = 0;
             if (examSel) {
                 const opt = examSel.options[examSel.selectedIndex];
-                examName = examSel.value || '';
-                examPortalId = parseInt(opt?.dataset?.id || 0);
+                examName = (examSel.value || '').trim();
+                examPortalId = parseInt(opt?.dataset?.id || '0', 10) || 0;
+                if (!examPortalId || !examName) {
+                    esToast('Please select an exam before saving.', 'error');
+                    examSel.focus();
+                    return;
+                }
+            } else if (PORTAL_EXAMS_CONFIGURED) {
+                esToast('Exam list could not be loaded from Exam Portal. Please refresh the page and try again.', 'error');
+                return;
             }
 
             const fd = new FormData();
