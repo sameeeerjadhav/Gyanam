@@ -609,9 +609,9 @@ if (function_exists('syncManualCertificateExamSchedules')) {
 // ── Fetch all active students with their exam schedule status ─────────────────
 $courseFilter = trim($_GET['course'] ?? 'all');
 $allowedStatuses = ['all', 'scheduled', 'unscheduled', 'done', 'passed', 'failed', 'absent'];
-$statusFilter = trim((string)($_GET['status'] ?? 'all'));
+$statusFilter = trim((string)($_GET['status'] ?? 'scheduled'));
 if (!in_array($statusFilter, $allowedStatuses, true)) {
-    $statusFilter = 'all';
+    $statusFilter = 'scheduled';
 }
 $allowedSlots = ['all', 'Morning', 'Afternoon', 'Evening'];
 $slotFilter = trim((string)($_GET['slot'] ?? 'all'));
