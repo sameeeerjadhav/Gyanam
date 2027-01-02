@@ -1370,6 +1370,7 @@ function printStudents() {
 }
 </script>
 <script src="../assets/js/live-filter.js"></script>
+<script src="../assets/js/table-sort.js"></script>
 <script>
 GyanamLiveFilter({
     mode: 'server',
@@ -1380,6 +1381,20 @@ GyanamLiveFilter({
     debounceMs: 450,
     allValue: '',
     reloadSelects: ['#dlc_id', '#atc_id', '#course', '#status'],
+});
+GyanamTableSort({
+    table: 'table.data-table',
+    cols: [
+        { index: 0,  type: 'text', dir: 'asc' },
+        { index: 1,  type: 'text', dir: 'asc' },
+        { index: 2,  type: 'text', dir: 'asc' },
+        { index: 3,  type: 'date', dir: 'desc' },
+        { index: 4,  type: 'text', dir: 'asc' },
+        { index: 6,  type: 'text', dir: 'desc' },
+        { index: 7,  type: 'text', dir: 'asc' },
+        { index: 8,  type: 'text', dir: 'asc' },
+        { index: 10, type: 'text', dir: 'asc' }
+    ]
 });
 </script>
 </body>

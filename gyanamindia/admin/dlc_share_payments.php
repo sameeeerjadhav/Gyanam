@@ -837,7 +837,7 @@ $grandTotal       = array_sum(array_column($dlcs, 'total_paid'));
 
       <!-- DLCs Table -->
       <div style="overflow-x:auto">
-        <table class="dtable">
+        <table class="dtable" id="dlcOverviewTable">
           <thead>
             <tr>
               <th>DLC Office</th>
@@ -926,7 +926,7 @@ $grandTotal       = array_sum(array_column($dlcs, 'total_paid'));
         <a href="dlc_share_payments.php" class="btn btn-outline btn-sm">← Back</a>
       </div>
       <div style="overflow-x:auto">
-        <table class="dtable">
+        <table class="dtable" id="dlcStudentsTable">
           <thead>
             <tr>
               <th>#</th>
@@ -987,7 +987,7 @@ $grandTotal       = array_sum(array_column($dlcs, 'total_paid'));
         </a>
       </div>
       <div style="overflow-x:auto">
-        <table class="hist-table">
+        <table class="hist-table" id="dlcHistTable">
           <thead><tr><th>#</th><th>Date</th><th>Students</th><th>Amount</th><th>Mode</th><th>Reference / UTR</th><th>Remarks</th><th>Proof</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>
           <?php foreach ($history as $i => $h):
@@ -1174,6 +1174,53 @@ function openLightbox(src) {
     document.getElementById('lbImg').src = src;
     lb.classList.add('open');
 }
+</script>
+<script src="../assets/js/table-sort.js"></script>
+<script>
+GyanamTableSort({
+    table: '#dlcOverviewTable',
+    cols: [
+        { index: 0, type: 'text',   dir: 'asc' },
+        { index: 2, type: 'number', dir: 'desc' },
+        { index: 3, type: 'number', dir: 'desc' },
+        { index: 4, type: 'number', dir: 'desc' },
+        { index: 5, type: 'number', dir: 'desc' }
+    ]
+});
+GyanamTableSort({
+    table: '#dlcStudentsTable',
+    cols: [
+        { index: 1, type: 'text',   dir: 'asc' },
+        { index: 2, type: 'text',   dir: 'asc' },
+        { index: 3, type: 'text',   dir: 'asc' },
+        { index: 4, type: 'text',   dir: 'asc' },
+        { index: 5, type: 'text',   dir: 'asc' },
+        { index: 6, type: 'number', dir: 'desc' },
+        { index: 7, type: 'text',   dir: 'asc' },
+        { index: 8, type: 'date',   dir: 'desc' }
+    ]
+});
+GyanamTableSort({
+    table: '#dlcHistTable',
+    cols: [
+        { index: 1, type: 'date',   dir: 'desc' },
+        { index: 2, type: 'number', dir: 'desc' },
+        { index: 3, type: 'number', dir: 'desc' },
+        { index: 4, type: 'text',   dir: 'asc' },
+        { index: 8, type: 'text',   dir: 'asc' }
+    ]
+});
+GyanamTableSort({
+    table: '#dlcFullStuTable',
+    cols: [
+        { index: 1, type: 'text',   dir: 'asc' },
+        { index: 2, type: 'text',   dir: 'asc' },
+        { index: 3, type: 'text',   dir: 'asc' },
+        { index: 4, type: 'text',   dir: 'asc' },
+        { index: 5, type: 'number', dir: 'desc' },
+        { index: 6, type: 'text',   dir: 'asc' }
+    ]
+});
 </script>
 </body>
 </html>

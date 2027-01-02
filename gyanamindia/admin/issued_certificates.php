@@ -752,5 +752,21 @@ function filterIcAtcOptions() {
 }
 filterIcAtcOptions();
 </script>
+<script src="../assets/js/table-sort.js"></script>
+<script>
+GyanamTableSort({
+    table: 'table.ic-tbl',
+    cols: [
+        { index: 0, type: 'text',    dir: 'asc' },
+        { index: 1, type: 'text',    dir: 'asc' },
+        { index: 2, type: 'text',    dir: 'asc' },
+        { index: 3, type: 'text',    dir: 'asc' },
+        { index: 4, type: 'percent', dir: 'desc' },
+        { index: 5, type: 'text',    dir: 'asc' },
+        { index: 6, type: 'date',    dir: 'desc' },
+        { index: 7, type: 'text',    dir: 'asc' }
+    ]
+});
+</script>
 </body>
 </html>

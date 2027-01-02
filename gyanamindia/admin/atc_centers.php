@@ -2811,6 +2811,21 @@ Best Regards,
             if ((input.value || '').trim()) applyFilter();
         })();
     </script>
+    <script src="../assets/js/table-sort.js"></script>
+    <script>
+        GyanamTableSort({
+            table: 'table.atc-table',
+            rowSelector: 'tr.atc-data-row',
+            cols: [
+                { index: 0, type: 'text',    dir: 'asc' },
+                { index: 1, type: 'text',    dir: 'asc' },
+                { index: 2, type: 'text',    dir: 'asc' },
+                { index: 3, type: 'percent', dir: 'desc' },
+                { index: 4, type: 'percent', dir: 'desc' },
+                { index: 5, type: 'text',    dir: 'asc' }
+            ]
+        });
+    </script>
 
 </body>
 

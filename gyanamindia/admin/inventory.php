@@ -612,7 +612,7 @@ body{font-family:var(--font);background:var(--bg);color:var(--text)}
     <div class="inv-panel">
         <div class="inv-panel-head"><div class="inv-panel-title">📋 Recent Transactions</div></div>
         <div style="overflow-x:auto">
-        <table class="inv-tbl">
+        <table class="inv-tbl" id="invRecentTxTable">
             <thead><tr><th>Date</th><th>Item</th><th>Type</th><th>Qty</th><th>Balance</th><th>Reference</th><th>By</th><th>Actions</th></tr></thead>
             <tbody>
             <?php if (empty($recentTxns)): ?>
@@ -1086,7 +1086,8 @@ function deleteItem(id,name){
 
     function matchingRows(){
         const q = invQuery.trim().toLowerCase();
-        return rows.filter(row => {
+        const curRows = Array.from(document.querySelectorAll('#invItemsBody tr.inv-item-row'));
+        return curRows.filter(row => {
             const catOk = invCat === 'all' || row.dataset.cat === invCat;
             const statusOk = invStatus === 'All' || (row.dataset.status || 'Active') === invStatus;
             const searchOk = !q || (row.dataset.search || '').includes(q);
@@ -1192,6 +1193,11 @@ function deleteItem(id,name){
         renderInvList();
     };
 
+    window.resetInvPageAndRender = function(){
+        invPage = 1;
+        renderInvList();
+    };
+
     if(searchEl){
         searchEl.addEventListener('input', ()=>{
             clearTimeout(searchTimer);
@@ -1212,6 +1218,36 @@ function deleteItem(id,name){
 })();
 
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){document.querySelectorAll('.inv-modal-overlay.open').forEach(m=>m.classList.remove('open'));document.body.style.overflow='';}});
+</script>
+<script src="../assets/js/table-sort.js"></script>
+<script>
+GyanamTableSort({
+    table: '#invItemsTable',
+    rowSelector: 'tr.inv-item-row',
+    cols: [
+        { index: 1, type: 'text',   dir: 'asc' },
+        { index: 2, type: 'text',   dir: 'asc' },
+        { index: 3, type: 'number', dir: 'desc' },
+        { index: 4, type: 'number', dir: 'desc' },
+        { index: 5, type: 'number', dir: 'desc' },
+        { index: 6, type: 'number', dir: 'desc' },
+        { index: 7, type: 'text',   dir: 'asc' }
+    ],
+    afterSort: function () {
+        if (typeof window.resetInvPageAndRender === 'function') window.resetInvPageAndRender();
+    }
+});
+GyanamTableSort({
+    table: '#invRecentTxTable',
+    cols: [
+        { index: 0, type: 'date',   dir: 'desc' },
+        { index: 1, type: 'text',   dir: 'asc' },
+        { index: 2, type: 'text',   dir: 'asc' },
+        { index: 3, type: 'number', dir: 'desc' },
+        { index: 4, type: 'number', dir: 'desc' },
+        { index: 6, type: 'text',   dir: 'asc' }
+    ]
+});
 </script>
 </body>
 </html>

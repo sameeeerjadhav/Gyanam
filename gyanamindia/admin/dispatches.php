@@ -1841,5 +1841,20 @@ async function notifyAtcPending(dispPK) {
     render();
 })();
 </script>
+<script src="../assets/js/table-sort.js"></script>
+<script>
+GyanamTableSort({
+    table: '#dispatchTable',
+    cols: [
+        { index: 0, type: 'text',   dir: 'asc' },
+        { index: 1, type: 'text',   dir: 'asc' },
+        { index: 2, type: 'number', dir: 'desc' },
+        { index: 3, type: 'number', dir: 'desc' },
+        { index: 4, type: 'text',   dir: 'asc' },
+        { index: 6, type: 'date',   dir: 'desc' },
+        { index: 7, type: 'text',   dir: 'asc' }
+    ]
+});
+</script>
 </body>
 </html>
