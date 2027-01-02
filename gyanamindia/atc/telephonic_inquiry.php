@@ -17,6 +17,7 @@ $pageMode = $_GET['mode'] ?? '';
 // Auto-migration: ensure ho_share_snapshot column exists (flagged after first run)
 ensureHoShareSnapshotColumn($pdo);
 ensureDualMaterialCourseSchema($pdo);
+ensureCourseNameColumnWidth($pdo);
 
 // getHoShareForCourse() is provided by includes/functions.php
 
@@ -645,7 +646,7 @@ foreach ($counts as $count) {
                                 <select id="page_interested_course" name="interested_course" required onchange="togglePageCustomCourse()">
                                     <option value="">-- Select Course --</option>
                                     <?php foreach ($activeCourses as $ac): ?>
-                                        <option value="<?= htmlspecialchars($ac['course_name']) ?>"><?= htmlspecialchars($ac['course_name']) ?></option>
+                                        <option value="<?= courseNameForHtmlAttr((string)$ac['course_name']) ?>"><?= courseNameForHtmlText((string)$ac['course_name']) ?></option>
                                     <?php endforeach; ?>
                                     <option value="Other">Other / Custom</option>
                                 </select>
@@ -817,7 +818,7 @@ foreach ($counts as $count) {
                             <select id="interested_course" name="interested_course" required>
                                 <option value="">-- Select Course --</option>
                                 <?php foreach ($activeCourses as $ac): ?>
-                                    <option value="<?= htmlspecialchars($ac['course_name']) ?>"><?= htmlspecialchars($ac['course_name']) ?></option>
+                                    <option value="<?= courseNameForHtmlAttr((string)$ac['course_name']) ?>"><?= courseNameForHtmlText((string)$ac['course_name']) ?></option>
                                 <?php endforeach; ?>
                                 <option value="Other">Other / Custom</option>
                             </select>
@@ -918,7 +919,7 @@ foreach ($counts as $count) {
                     <select id="conv_course_select" onchange="toggleConvertUniformSizeModal()">
                         <option value="">-- Select Course --</option>
                         <?php foreach ($activeCourses as $ac): ?>
-                            <option value="<?= htmlspecialchars($ac['course_name']) ?>"><?= htmlspecialchars($ac['course_name']) ?></option>
+                            <option value="<?= courseNameForHtmlAttr((string)$ac['course_name']) ?>"><?= courseNameForHtmlText((string)$ac['course_name']) ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -1387,9 +1388,18 @@ function openAddModal() {
 function setCourseDropdown(val) {
     const sel = document.getElementById('interested_course');
     const customInput = document.getElementById('custom_course_tel');
+    const norm = v => {
+        const ta = document.createElement('textarea');
+        ta.innerHTML = String(v ?? '');
+        return ta.value.replace(/[\u2013\u2014]/g, '-').replace(/[\r\n\t\u00a0]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    };
+    const target = norm(val);
     let matched = false;
-    for (let i = 0; i < sel.options.length; i++) {
-        if (sel.options[i].value === val && val !== 'Other') { sel.value = val; matched = true; break; }
+    if (target && val !== 'Other') {
+        for (let i = 0; i < sel.options.length; i++) {
+            const ov = sel.options[i].value;
+            if (ov && ov !== 'Other' && norm(ov) === target) { sel.value = ov; matched = true; break; }
+        }
     }
     if (!matched && val) {
         sel.value = 'Other';

@@ -263,6 +263,36 @@ $tests = [
         // Missing course and no snapshot falls back to default
         same(100.0, resolveAdmissionHoShareAmount('Unknown Course', $map, 100.0, null, null));
     },
+    'matchCourseOptionIndex auto-selects every course format safely' => static function (): void {
+        $options = [
+            ['course_name' => 'Certificate Course in C Programming (CCCP)', 'material_type' => 'With Material'],
+            ['course_name' => 'Certificate Course in C Programming (CCCP)', 'material_type' => 'Without Material'],
+            ['course_name' => 'Certificate Course In C++ Programming (CC++)', 'material_type' => 'Without Material'],
+            ['course_name' => "Certificate in Beginner English Typing & Data Entry\r\nTyping Speed -30 WPM Key depressed per hour -9000 KPH", 'material_type' => 'With Material'],
+            ['course_name' => 'Certificate in Intermediate English Typing & Data Entry Typing Speed -40 WPM Key depressed per hour -12000 KPH', 'material_type' => 'With Material'],
+            ['course_name' => 'EXCEL PRO – Advanced Excel & Data Analytics', 'material_type' => 'Without Material'],
+            ['course_name' => 'Abacus Level-1', 'material_type' => 'With Material'],
+            ['course_name' => 'Vedic Mathematics Level-1', 'material_type' => 'With Material'],
+        ];
+        // Dual material prefers Without Material
+        same(1, matchCourseOptionIndex($options, 'Certificate Course in C Programming (CCCP)'));
+        // C++ exact
+        same(2, matchCourseOptionIndex($options, 'Certificate Course In C++ Programming (CC++)'));
+        // With-Material-only ENG 30 with multiline/entity/dash differences
+        same(3, matchCourseOptionIndex($options, 'Certificate in Beginner English Typing &amp; Data Entry Typing Speed –30 WPM Key depressed per hour –9000 KPH'));
+        // Previously truncated VARCHAR(100) ENG 30 inquiry must still select ENG 30 (NOT ENG 40)
+        same(3, matchCourseOptionIndex($options, 'Certificate in Beginner English Typing & Data Entry Typing Speed -30 WPM Key depressed per hour -900'));
+        // ENG 40 selects index 4
+        same(4, matchCourseOptionIndex($options, 'Intermediate English Typing'));
+        // EXCEL PRO en-dash vs hyphen
+        same(5, matchCourseOptionIndex($options, 'EXCEL PRO - Advanced Excel & Data Analytics'));
+        // Abacus & Vedic (With Material only)
+        same(6, matchCourseOptionIndex($options, 'Abacus Level-1'));
+        same(7, matchCourseOptionIndex($options, 'Vedic Mathematics Level-1'));
+        // Ambiguous or unknown course must return -1 (never select wrong course)
+        same(-1, matchCourseOptionIndex($options, 'Typing'));
+        same(-1, matchCourseOptionIndex($options, 'Nonexistent Course XYZ'));
+    },
 ];
 
 echo "Portal Business Rules (gyanamindia)\n";

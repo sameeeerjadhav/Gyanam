@@ -2906,13 +2906,7 @@ function openConvertFromInquiry(inquiryId, name, mobile, course) {
     
     // Pre-fill course field with the inquiry's interested course
     const courseSelect = document.getElementById('convert_course');
-    courseSelect.value = '';
-    for (let opt of courseSelect.options) {
-        if (opt.value && opt.value.toLowerCase() === course.toLowerCase()) {
-            courseSelect.value = opt.value;
-            break;
-        }
-    }
+    selectMatchingCourseOption(courseSelect, course);
     
     // Reset fees & inputs
     document.getElementById('convert_discount_amount').value = '0';
@@ -2957,6 +2951,32 @@ function _clearCvtStudentFields() {
     });
 }
 
+function normalizeCourseMatchText(v) {
+    const el = document.createElement('textarea');
+    el.innerHTML = String(v ?? '');
+    return el.value.replace(/[\u2013\u2014]/g, '-').replace(/[\r\n\t\u00a0]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+function selectMatchingCourseOption(selectEl, rawCourse) {
+    if (!selectEl) return;
+    selectEl.value = '';
+    const target = normalizeCourseMatchText(rawCourse);
+    if (!target) return;
+    const opts = Array.from(selectEl.options).filter(o => o.value);
+    const exactWithout = opts.find(o => normalizeCourseMatchText(o.value) === target && (o.dataset.material || '') === 'Without Material');
+    const exactAny = opts.find(o => normalizeCourseMatchText(o.value) === target);
+    const chosen = exactWithout || exactAny;
+    if (chosen) { selectEl.selectedIndex = Array.from(selectEl.options).indexOf(chosen); return; }
+    const subMatches = opts.filter(o => {
+        const ov = normalizeCourseMatchText(o.value);
+        return ov && (ov.includes(target) || target.includes(ov));
+    });
+    const uniqueNames = new Set(subMatches.map(o => normalizeCourseMatchText(o.value)));
+    if (uniqueNames.size === 1) {
+        const subChosen = subMatches.find(o => (o.dataset.material || '') === 'Without Material') || subMatches[0];
+        selectEl.selectedIndex = Array.from(selectEl.options).indexOf(subChosen);
+    }
+}
+
 /* ── Open convert modal from telephonic inquiry row ── */
 function openConvertFromTelephonic(inquiryId, name, mobile, course) {
     document.querySelector('#convertForm input[name="action"]').value = 'convert_telephonic_to_admission';
@@ -2975,13 +2995,7 @@ function openConvertFromTelephonic(inquiryId, name, mobile, course) {
     
     // Pre-fill course field
     const courseSelect = document.getElementById('convert_course');
-    courseSelect.value = '';
-    for (let opt of courseSelect.options) {
-        if (opt.value && opt.value.toLowerCase() === course.toLowerCase()) {
-            courseSelect.value = opt.value;
-            break;
-        }
-    }
+    selectMatchingCourseOption(courseSelect, course);
     
     document.getElementById('convert_discount_amount').value = '0';
     document.getElementById('convert_discount_reason').value = '';
@@ -3088,7 +3102,7 @@ async function loadInquiryData(inquiryId) {
             document.getElementById('gender').value = inquiry.gender || '';
             document.getElementById('dob').value = inquiry.dob || '';
             document.getElementById('qualification').value = inquiry.qualification || '';
-            document.getElementById('course').value = inquiry.interested_course || '';
+            selectMatchingCourseOption(document.getElementById('course'), inquiry.interested_course || '');
             document.getElementById('address').value = inquiry.address || '';
             document.getElementById('pin_code').value = inquiry.pin_code || '';
             document.getElementById('city').value = inquiry.city || '';
@@ -3277,7 +3291,7 @@ async function openConvertModal(inquiryId) {
             document.getElementById('convert_student_name').textContent = fullName;
             document.getElementById('convert_student_mobile').textContent = inquiry.mobile;
             document.getElementById('convert_student_course').textContent = inquiry.interested_course;
-            document.getElementById('convert_course').value = inquiry.interested_course;
+            selectMatchingCourseOption(document.getElementById('convert_course'), inquiry.interested_course || '');
 
             document.getElementById('convertModal').style.display = 'flex';
         }

@@ -1461,9 +1461,76 @@ function ensureCourseNameColumnWidth(PDO $pdo): void
             } catch (Throwable $e2) {
             }
         }
+        foreach (['inquiries', 'telephonic_inquiries'] as $inqTbl) {
+            try {
+                $widen($pdo, $inqTbl, 'interested_course');
+            } catch (Throwable $e3) {
+            }
+        }
     } catch (Throwable $e) {
         // non-fatal
     }
+}
+
+/**
+ * Normalize a course title for reliable matching across enquiries, admissions,
+ * and course dropdowns (decodes HTML entities, collapses CR/LF/whitespace,
+ * normalizes dashes, trims, lowercases).
+ */
+function normalizeCourseNameForMatch(string $value): string
+{
+    $value = html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $value = str_replace(["\xE2\x80\x93", "\xE2\x80\x94", "\xC2\xA0", "\r", "\n", "\t"], ['-', '-', ' ', ' ', ' ', ' '], $value);
+    $value = preg_replace('/\s+/u', ' ', trim($value)) ?? trim($value);
+    return mb_strtolower($value, 'UTF-8');
+}
+
+/**
+ * Pick the best matching option index from buildCourseMaterialOptions() rows.
+ * Handles With-Material-only courses, multiline/entity/dash differences, and
+ * previously truncated enquiry course names (only when uniquely matched).
+ * Returns -1 when no safe match exists.
+ */
+function matchCourseOptionIndex(array $options, string $targetCourse): int
+{
+    $target = normalizeCourseNameForMatch($targetCourse);
+    if ($target === '' || empty($options)) {
+        return -1;
+    }
+
+    // 1. Exact normalized match preferring Without Material
+    foreach ($options as $idx => $opt) {
+        $name = (string)($opt['course_name'] ?? $opt['value'] ?? '');
+        if (normalizeCourseNameForMatch($name) === $target && ($opt['material_type'] ?? '') === 'Without Material') {
+            return (int)$idx;
+        }
+    }
+    // 2. Exact normalized match with any material type (e.g. With Material-only courses)
+    foreach ($options as $idx => $opt) {
+        $name = (string)($opt['course_name'] ?? $opt['value'] ?? '');
+        if (normalizeCourseNameForMatch($name) === $target) {
+            return (int)$idx;
+        }
+    }
+    // 3. Unique substring / truncated-prefix fallback (never picks an ambiguous course like ENG 30 vs ENG 40)
+    $matches = [];
+    $matchedNames = [];
+    foreach ($options as $idx => $opt) {
+        $optNorm = normalizeCourseNameForMatch((string)($opt['course_name'] ?? $opt['value'] ?? ''));
+        if ($optNorm !== '' && (str_contains($optNorm, $target) || str_contains($target, $optNorm))) {
+            $matches[(int)$idx] = $opt;
+            $matchedNames[$optNorm] = true;
+        }
+    }
+    if (count($matchedNames) === 1) {
+        foreach ($matches as $idx => $opt) {
+            if (($opt['material_type'] ?? '') === 'Without Material') {
+                return (int)$idx;
+            }
+        }
+        return (int)array_key_first($matches);
+    }
+    return -1;
 }
 
 /**

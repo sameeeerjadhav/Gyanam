@@ -16,6 +16,7 @@ $atcId  = $_SESSION['atc_id'] ?? null;
 $userId = $_SESSION['user_id'] ?? null;
 $pageMode = $_GET['mode'] ?? '';
 ensureDualMaterialCourseSchema($pdo);
+ensureCourseNameColumnWidth($pdo);
 
 /* ── Full-page Add Inquiry submit ── */
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && (($_POST['action'] ?? '') === 'add_page')) {
@@ -484,7 +485,7 @@ function fullName(array $r): string {
                         <div class="form-field"><label>Phone</label><input type="tel" name="phone"></div>
                         <div class="form-field"><label>Email</label><input type="email" name="email"></div>
                         <div class="form-field"><label>Inquiry Type</label><select name="inquiry_type"><option>Walk-in</option><option>Telephonic</option><option>Online</option><option>Reference</option></select></div>
-                        <div class="form-field"><label>Interested Course <span class="required">*</span></label><select name="interested_course" id="page_interested_course" onchange="updatePageCourseFees()" required><option value="">Select Course</option><?php foreach ($activeCourses as $course): ?><option value="<?= sanitize($course['course_name']) ?>"><?= sanitize($course['course_name']) ?></option><?php endforeach; ?></select></div>
+                        <div class="form-field"><label>Interested Course <span class="required">*</span></label><select name="interested_course" id="page_interested_course" onchange="updatePageCourseFees()" required><option value="">Select Course</option><?php foreach ($activeCourses as $course): ?><option value="<?= courseNameForHtmlAttr((string)$course['course_name']) ?>"><?= courseNameForHtmlText((string)$course['course_name']) ?></option><?php endforeach; ?></select></div>
                         <div class="form-field"><label>Inquiry Date</label><input type="date" name="inquiry_date" value="<?= date('Y-m-d') ?>"></div>
                         <div class="form-field"><label>Course Fees (₹)</label><input type="number" min="0" step="0.01" id="page_course_fees" name="course_fees" value="0"></div>
                         <div class="form-field"><label>Quoted Fees (₹)</label><input type="number" min="0" step="0.01" id="page_quoted_fees" name="quoted_fees" value="0"></div>
@@ -726,7 +727,7 @@ function fullName(array $r): string {
                             <select class="inq-form-select" id="interested_course" name="interested_course" required onchange="updateCourseFees()">
                                 <option value="">-- Select Course --</option>
                                 <?php foreach ($activeCourses as $c): ?>
-                                    <option value="<?= htmlspecialchars($c['course_name']) ?>"><?= htmlspecialchars($c['course_name']) ?></option>
+                                    <option value="<?= courseNameForHtmlAttr((string)$c['course_name']) ?>"><?= courseNameForHtmlText((string)$c['course_name']) ?></option>
                                 <?php endforeach; ?>
                                 <option value="Custom">Other / Custom</option>
                             </select>
@@ -972,20 +973,28 @@ async function editInquiry(id) {
             document.getElementById('dob').value         = q.dob || '';
             document.getElementById('qualification').value = q.qualification || '';
             
-            // Handle interested_course mapping
+            // Handle interested_course mapping (normalized so multiline/entity/dash titles match)
             const selector = document.getElementById('interested_course');
             const customField = document.getElementById('custom_course');
-            let isStandardCourse = false;
-            if (q.interested_course) {
-                for(let i = 0; i < selector.options.length; i++) {
-                    if(selector.options[i].value === q.interested_course && q.interested_course !== "Custom") {
-                        isStandardCourse = true; break;
+            const normCourseVal = v => {
+                const ta = document.createElement('textarea');
+                ta.innerHTML = String(v ?? '');
+                return ta.value.replace(/[\u2013\u2014]/g, '-').replace(/[\r\n\t\u00a0]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+            };
+            let matchedOptionVal = '';
+            if (q.interested_course && q.interested_course !== 'Custom') {
+                const target = normCourseVal(q.interested_course);
+                for (let i = 0; i < selector.options.length; i++) {
+                    const ov = selector.options[i].value;
+                    if (ov && ov !== 'Custom' && normCourseVal(ov) === target) {
+                        matchedOptionVal = ov; break;
                     }
                 }
             }
-            
-            if(isStandardCourse) {
-                selector.value = q.interested_course;
+            const isStandardCourse = matchedOptionVal !== '';
+
+            if (isStandardCourse) {
+                selector.value = matchedOptionVal;
                 customField.style.display = 'none';
                 customField.required = false;
                 customField.name = 'custom_course';

@@ -17,6 +17,7 @@ $atcId  = $_SESSION['atc_id'] ?? null;
 $inqId  = intval($_GET['inquiry_id'] ?? 0);
 $source = $_GET['source'] ?? 'walkin'; // 'walkin' or 'telephonic'
 ensureDualMaterialCourseSchema($pdo);
+ensureCourseNameColumnWidth($pdo);
 
 // Load inquiry from the correct table
 $inquiry = null;
@@ -86,6 +87,9 @@ foreach ($activeCourses as $c) {
         $courseMaterialMap[$c['course_name']]['course_type'] = $c['course_type'] ?? '';
     }
 }
+
+// Match inquiry interested_course robustly via shared helper
+$selectedCourseIdx = matchCourseOptionIndex($courseSelectOptions, (string)($inquiry['interested_course'] ?? ''));
 
 function e($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); }
 
@@ -450,14 +454,14 @@ $fullName = trim(
                             <label>Course <span class="req">*</span></label>
                             <select class="conv-select" id="convert_course" name="course" required onchange="onCourseChange()">
                                 <option value="">— Select Course —</option>
-                                <?php foreach ($courseSelectOptions as $opt): ?>
-                                <option value="<?= e($opt['course_name']) ?>"
+                                <?php foreach ($courseSelectOptions as $optIdx => $opt): ?>
+                                <option value="<?= courseNameForHtmlAttr((string)$opt['course_name']) ?>"
                                     data-fees="<?= $opt['fee'] ?>"
                                     data-material="<?= e($opt['material_type']) ?>"
                                     data-language="<?= e($opt['language'] ?? 'English') ?>"
                                     data-ctype="<?= e($opt['course_type'] ?? '') ?>"
-                                    <?= ($opt['course_name'] === ($inquiry['interested_course'] ?? '') && $opt['material_type'] === 'Without Material') ? 'selected' : '' ?>>
-                                    <?= e($opt['label']) ?>
+                                    <?= $optIdx === $selectedCourseIdx ? 'selected' : '' ?>>
+                                    <?= courseNameForHtmlText((string)$opt['label']) ?>
                                 </option>
                                 <?php endforeach; ?>
                             </select>
