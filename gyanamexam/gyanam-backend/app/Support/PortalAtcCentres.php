@@ -69,13 +69,20 @@ class PortalAtcCentres
 
     public static function normalizeCourseName(?string $value): string
     {
-        $value = trim((string) $value);
+        $value = html_entity_decode(trim((string) $value), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         if ($value === '') {
             return '';
         }
+        $value = str_replace(["\xE2\x80\x93", "\xE2\x80\x94", "\xC2\xA0", "\r", "\n", "\t"], ['-', '-', ' ', ' ', ' ', ' '], $value);
         $value = preg_replace('/\s+/u', ' ', $value) ?? $value;
 
-        return mb_strtolower($value);
+        return mb_strtolower(trim($value), 'UTF-8');
+    }
+
+    /** Space/dash-stripped comparison so typos like EntryTyping match Entry Typing without cross-course collisions. */
+    private static function compactCourseName(string $normalized): string
+    {
+        return preg_replace('/[\s\-]+/u', '', $normalized) ?? $normalized;
     }
 
     /**
@@ -126,8 +133,10 @@ class PortalAtcCentres
         if ($needle === '') {
             return false;
         }
+        $needleCompact = self::compactCourseName($needle);
         foreach ($allowed as $name) {
-            if (self::normalizeCourseName($name) === $needle) {
+            $norm = self::normalizeCourseName($name);
+            if ($norm === $needle || ($needleCompact !== '' && self::compactCourseName($norm) === $needleCompact)) {
                 return true;
             }
         }
